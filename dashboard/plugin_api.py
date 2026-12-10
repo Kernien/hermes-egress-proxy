@@ -18,25 +18,28 @@ from fastapi import APIRouter, HTTPException
 
 from agent.secret_scope import get_secret_str
 from hermes_cli.config import load_config_readonly
-from proxy_profiles import read_profiles, serialize_profiles
+
 
 router = APIRouter()
 _SECRET_NAME = "MODEL_PROXY_CREDENTIALS"
 _TRACE_URL = "https://www.cloudflare.com/cdn-cgi/trace"
 
 
-def _load_helper_manager():
-    path = Path(__file__).with_name("helper_manager.py")
-    spec = importlib.util.spec_from_file_location("hermes_egress_proxy_helper", path)
+def _load_local_module(module_name: str, filename: str):
+    path = Path(__file__).parent / filename
+    spec = importlib.util.spec_from_file_location(module_name, path)
     if spec is None or spec.loader is None:
-        raise ImportError("cannot load model proxy helper manager")
+        raise ImportError(f"cannot load plugin module {filename}")
     module = importlib.util.module_from_spec(spec)
-    sys.modules[spec.name] = module
+    sys.modules[module_name] = module
     spec.loader.exec_module(module)
     return module
 
 
-_helper_module = _load_helper_manager()
+_profile_module = _load_local_module("hermes_egress_proxy_profiles", "../proxy_profiles.py")
+read_profiles = _profile_module.read_profiles
+serialize_profiles = _profile_module.serialize_profiles
+_helper_module = _load_local_module("hermes_egress_proxy_helper", "helper_manager.py")
 HelperConfig = _helper_module.HelperConfig
 HelperLaunchError = _helper_module.HelperLaunchError
 HelperManager = _helper_module.HelperManager
