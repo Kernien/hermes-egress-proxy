@@ -256,7 +256,7 @@ def start_helper() -> dict[str, object]:
                 targets=({"pid": os.getpid()},),
             ),
         )
-    except (ValueError, HelperLaunchError):
+    except (OSError, ValueError, HelperLaunchError):
         raise HTTPException(status_code=400, detail="redirect helper could not be started") from None
     return {
         "status": snapshot.status,
