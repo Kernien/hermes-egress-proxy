@@ -1,0 +1,3 @@
+third_party/
+dist/proxyroute.exe
+cmd/proxyroute/*.syso

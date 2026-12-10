@@ -1,0 +1,14 @@
+# Build artifacts
+/dist/
+/third_party/
+*.exe
+*.syso
+app.ico
+wd.zip
+go.mod.locked
+
+# Editor / OS
+.vscode/
+.idea/
+Thumbs.db
+Desktop.ini

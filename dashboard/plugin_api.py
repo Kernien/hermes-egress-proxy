@@ -1,0 +1,277 @@
+"""Plugin-scoped proxy status API for the Desktop half."""
+from __future__ import annotations
+
+from dataclasses import dataclass
+from ipaddress import ip_address
+import importlib.util
+import json
+import os
+from pathlib import Path
+import sys
+import tempfile
+from time import monotonic
+from typing import Literal
+from urllib.parse import urlsplit
+
+import httpx
+from fastapi import APIRouter, HTTPException
+
+from agent.secret_scope import get_secret_str
+from hermes_cli.config import load_config_readonly
+from proxy_profiles import read_profiles, serialize_profiles
+
+router = APIRouter()
+_SECRET_NAME = "MODEL_PROXY_CREDENTIALS"
+_TRACE_URL = "https://www.cloudflare.com/cdn-cgi/trace"
+
+
+def _load_helper_manager():
+    path = Path(__file__).with_name("helper_manager.py")
+    spec = importlib.util.spec_from_file_location("hermes_egress_proxy_helper", path)
+    if spec is None or spec.loader is None:
+        raise ImportError("cannot load model proxy helper manager")
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+_helper_module = _load_helper_manager()
+HelperConfig = _helper_module.HelperConfig
+HelperLaunchError = _helper_module.HelperLaunchError
+HelperManager = _helper_module.HelperManager
+HelperArtifact = _helper_module.HelperArtifact
+download_artifact = _helper_module.download_artifact
+install_helper_archive = _helper_module.install_helper_archive
+verify_artifact = _helper_module.verify_artifact
+verify_authenticode = _helper_module.verify_authenticode
+_HELPER_MANAGER = HelperManager()
+
+
+@dataclass(frozen=True, slots=True)
+class _Probe:
+    status: Literal["reachable", "invalid", "unreachable", "disabled"]
+    country_code: str | None = None
+    latency_ms: int | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class _HelperStatus:
+    status: Literal["starting", "active", "degraded", "error", "inactive", "unavailable"]
+    reason: str
+    coverage: str = "ipv4-tcp"
+
+
+def _configured_url() -> str:
+    config = load_config_readonly()
+    if config.get("fallback_providers") or config.get("fallback_model"):
+        raise ValueError("Proxy-only mode does not permit unverified fallback providers")
+    profiles, active_id = read_profiles(config)
+    return next((profile.url for profile in profiles if profile.id == active_id), "")
+
+
+def _is_loopback_host(host: str) -> bool:
+    if host.lower() == "localhost":
+        return True
+    try:
+        return ip_address(host).is_loopback
+    except ValueError:
+        return False
+
+
+def _auth(url: str, scheme: str, host: str | None) -> tuple[str, str] | None:
+    raw = get_secret_str(_SECRET_NAME)
+    if not raw:
+        return None
+    try:
+        data = json.loads(raw)
+        if isinstance(data, dict) and isinstance(data.get("profiles"), dict):
+            data = next((item for item in data["profiles"].values() if isinstance(item, dict) and item.get("url") == url), None)
+        if not isinstance(data, dict) or data.get("url") != url:
+            return None
+        username, password = data.get("username"), data.get("password")
+        if not isinstance(username, str) or not username or ":" in username:
+            raise ValueError
+        if not isinstance(password, str) or not password:
+            raise ValueError
+    except (TypeError, ValueError, json.JSONDecodeError):
+        raise ValueError("Invalid model proxy credentials") from None
+    if scheme not in {"https", "socks5"} and not _is_loopback_host(host or ""):
+        raise ValueError("Model proxy credentials require HTTPS or a local tunnel")
+    return username, password
+
+
+def _proxy(url: str) -> httpx.Proxy:
+    try:
+        parsed = urlsplit(url)
+        if parsed.scheme not in {"http", "https", "socks5"} or not parsed.hostname:
+            raise ValueError
+        if parsed.port == 0 or parsed.path not in {"", "/"} or parsed.query or parsed.fragment:
+            raise ValueError
+        if parsed.username is not None or parsed.password is not None:
+            raise ValueError
+        return httpx.Proxy(url, auth=_auth(url, parsed.scheme, parsed.hostname))
+    except (ValueError, httpx.InvalidURL):
+        raise ValueError("model_proxy.url must be an HTTP(S) or SOCKS5 proxy address") from None
+
+
+def _probe(url: str) -> _Probe:
+    if not url:
+        return _Probe("disabled")
+    try:
+        proxy = _proxy(url)
+    except ValueError:
+        return _Probe("invalid")
+    try:
+        with httpx.Client(proxy=proxy, trust_env=False, timeout=5.0) as client:
+            started = monotonic()
+            response = client.get(_TRACE_URL)
+            response.raise_for_status()
+            latency_ms = round((monotonic() - started) * 1000)
+        fields = dict(line.split("=", 1) for line in response.text.splitlines() if "=" in line)
+        ip_address(fields.get("ip", ""))
+        country = fields.get("loc", "")
+        country_code = country if len(country) == 2 and country.isascii() and country.isupper() and country.isalpha() else None
+    except (httpx.HTTPError, ValueError):
+        return _Probe("unreachable")
+    return _Probe("reachable", country_code, latency_ms)
+
+
+def _helper_status() -> _HelperStatus:
+    """Report helper availability without claiming that traffic is redirected."""
+    snapshot = _HELPER_MANAGER.snapshot()
+    if snapshot.status != "inactive":
+        return _HelperStatus(snapshot.status, snapshot.message)
+    if sys.platform != "win32":
+        return _HelperStatus("unavailable", "Windows-only component")
+    root = Path(__file__).resolve().parents[1] / "redirect-helper" / "dist"
+    required = (root / "hermes-redirect.exe", root / "WinDivert.dll", root / "WinDivert64.sys")
+    if not all(path.is_file() for path in required):
+        return _HelperStatus("unavailable", "helper binary or WinDivert runtime is not installed")
+    return _HelperStatus("inactive", "helper is installed but not started")
+
+
+@router.get("/status")
+def status() -> dict[str, object]:
+    try:
+        result = _probe(_configured_url())
+    except ValueError:
+        return {"status": "invalid"}
+    payload: dict[str, object] = {"status": result.status, "protection_mode": "provider"}
+    if result.country_code is not None:
+        payload["country_code"] = result.country_code
+    if result.latency_ms is not None:
+        payload["latency_ms"] = result.latency_ms
+    return payload
+
+
+@router.get("/proxies")
+def proxies() -> dict[str, object]:
+    config = load_config_readonly()
+    profiles, active_id = read_profiles(config)
+    return {"profiles": serialize_profiles(profiles), "active_profile": active_id}
+
+
+@router.get("/helper/status")
+def helper_status() -> dict[str, object]:
+    result = _helper_status()
+    return {
+        "status": result.status,
+        "reason": result.reason,
+        "coverage": result.coverage,
+        "protection_mode": "provider+helper" if result.status == "active" else "provider",
+    }
+
+
+@router.get("/helper/release")
+def helper_release() -> dict[str, object]:
+    """Expose only pinned release metadata; absence is an explicit unavailable state."""
+    manifest_path = Path(__file__).resolve().parents[1] / "redirect-helper" / "release-manifest.json"
+    if not manifest_path.is_file():
+        return {"status": "unavailable", "reason": "no pinned helper release is configured"}
+    try:
+        artifact = HelperArtifact.from_manifest(json.loads(manifest_path.read_text(encoding="utf-8")))
+    except (OSError, ValueError, json.JSONDecodeError):
+        return {"status": "invalid", "reason": "helper release manifest is invalid"}
+    return {
+        "status": "available",
+        "version": artifact.version,
+        "filename": artifact.filename,
+        "download_url": artifact.download_url,
+        "signer_subject": artifact.signer_subject,
+    }
+
+
+@router.post("/helper/download")
+def download_helper() -> dict[str, object]:
+    """Download and verify the pinned helper without starting it or requesting UAC."""
+    manifest_path = Path(__file__).resolve().parents[1] / "redirect-helper" / "release-manifest.json"
+    if not manifest_path.is_file():
+        raise HTTPException(status_code=404, detail="no pinned helper release is configured")
+    try:
+        artifact = HelperArtifact.from_manifest(json.loads(manifest_path.read_text(encoding="utf-8")))
+        install_root = Path(__file__).resolve().parents[1] / "redirect-helper" / "dist"
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            archive = download_artifact(artifact, Path(temporary_directory))
+            published = install_helper_archive(
+                archive,
+                install_root,
+                signer_subject=artifact.signer_subject,
+            )
+    except (OSError, ValueError) as exc:
+        raise HTTPException(status_code=502, detail="helper release could not be downloaded or verified") from exc
+    return {"status": "downloaded", "files": [path.name for path in published]}
+
+
+@router.post("/helper/start")
+def start_helper() -> dict[str, object]:
+    """Explicitly start the helper for this gateway process and its children."""
+    if sys.platform != "win32":
+        raise HTTPException(status_code=400, detail="transparent helper is Windows-only")
+    try:
+        url = _configured_url()
+        parsed = urlsplit(url)
+        auth = _auth(url, parsed.scheme, parsed.hostname)
+        _proxy(url)
+        executable = Path(__file__).resolve().parents[1] / "redirect-helper" / "dist" / "hermes-redirect.exe"
+        manifest_path = Path(__file__).resolve().parents[1] / "redirect-helper" / "release-manifest.json"
+        if not manifest_path.is_file():
+            raise HelperLaunchError("no pinned helper release is configured")
+        artifact = HelperArtifact.from_manifest(json.loads(manifest_path.read_text(encoding="utf-8")))
+        if not artifact.executable_sha256:
+            raise HelperLaunchError("helper executable checksum is missing")
+        verify_artifact(
+            executable,
+            HelperArtifact(artifact.version, executable.name, artifact.executable_sha256, artifact.download_url),
+        )
+        if artifact.signer_subject:
+            verify_authenticode(executable, expected_subject=artifact.signer_subject)
+        snapshot = _HELPER_MANAGER.start(
+            executable,
+            HelperConfig(
+                proxy_type=parsed.scheme,
+                address=f"{parsed.hostname}:{parsed.port}",
+                username=auth[0] if auth else "",
+                password=auth[1] if auth else "",
+                targets=({"pid": os.getpid()},),
+            ),
+        )
+    except (ValueError, HelperLaunchError):
+        raise HTTPException(status_code=400, detail="redirect helper could not be started") from None
+    return {
+        "status": snapshot.status,
+        "message": snapshot.message,
+        "coverage": "ipv4-tcp",
+        "protection_mode": "provider+helper",
+    }
+
+
+@router.post("/helper/stop")
+def stop_helper() -> dict[str, object]:
+    snapshot = _HELPER_MANAGER.stop()
+    return {
+        "status": snapshot.status,
+        "message": snapshot.message,
+        "coverage": "ipv4-tcp",
+        "protection_mode": "provider",
+    }

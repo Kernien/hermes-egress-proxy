@@ -1,0 +1,27 @@
+# Python caches and local test state
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# Local Hermes test/runtime state
+test_home/
+.cache/
+
+# Helper build output and downloaded vendor binaries
+redirect-helper/dist/
+redirect-helper/*.exe
+redirect-helper/*.dll
+redirect-helper/*.sys
+
+# Local editor and OS files
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+
+# Local secrets and environment files
+.env
+.env.*
+!.env.example
