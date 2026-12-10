@@ -50,7 +50,7 @@ jobs:
           name="hermes-egress-proxy-${GITHUB_REF_NAME}-windows-amd64"
           mkdir -p "$name"
           cp hermes-redirect.exe WinDivert.dll WinDivert64.sys README.md LICENSE "$name/"
-          zip -r "$name.zip" "$name"
+          (cd "$name" && zip -q -r "../$name.zip" .)
           sha256sum "$name.zip" > "$name.zip.sha256"
           archive_sha256=$(sha256sum "$name.zip" | cut -d' ' -f1)
           executable_sha256=$(sha256sum hermes-redirect.exe | cut -d' ' -f1)
