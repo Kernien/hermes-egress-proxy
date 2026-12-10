@@ -1,0 +1,82 @@
+name: release
+
+on:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: redirect-helper
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: '1.22'
+
+      - name: Test
+        run: go test ./...
+
+      - name: Vet
+        run: go vet ./...
+
+      - name: Build helper
+        env:
+          GOOS: windows
+          GOARCH: amd64
+          CGO_ENABLED: '0'
+        run: go build -ldflags="-s -w" -o hermes-redirect.exe ./cmd/hermes-redirect
+
+      - name: Download WinDivert
+        run: |
+          curl --fail --location --silent --show-error --output wd.zip https://github.com/basil00/WinDivert/releases/download/v2.2.2/WinDivert-2.2.2-A.zip
+          echo "63cb41763bb4b20f600b6de04e991a9c2be73279e317d4d82f237b150c5f3f15  wd.zip" | sha256sum --check --status
+          unzip -q wd.zip
+          cp WinDivert-2.2.2-A/x64/WinDivert.dll .
+          cp WinDivert-2.2.2-A/x64/WinDivert64.sys .
+          echo "c1e060ee19444a259b2162f8af0f3fe8c4428a1c6f694dce20de194ac8d7d9a2  WinDivert.dll" | sha256sum --check --status
+          echo "8da085332782708d8767bcace5327a6ec7283c17cfb85e40b03cd2323a90ddc2  WinDivert64.sys" | sha256sum --check --status
+
+      - name: Package and checksum
+        run: |
+          name="hermes-egress-proxy-${GITHUB_REF_NAME}-windows-amd64"
+          mkdir -p "$name"
+          cp hermes-redirect.exe WinDivert.dll WinDivert64.sys README.md LICENSE "$name/"
+          zip -r "$name.zip" "$name"
+          sha256sum "$name.zip" > "$name.zip.sha256"
+          archive_sha256=$(sha256sum "$name.zip" | cut -d' ' -f1)
+          executable_sha256=$(sha256sum hermes-redirect.exe | cut -d' ' -f1)
+          python - "$name" "$archive_sha256" "$executable_sha256" "$GITHUB_REF_NAME" "$GITHUB_SERVER_URL" "$GITHUB_REPOSITORY" <<'PY'
+          import json
+          import sys
+
+          name, archive_sha256, executable_sha256, version, server_url, repository = sys.argv[1:]
+          manifest = {
+              "version": version,
+              "filename": f"{name}.zip",
+              "sha256": archive_sha256,
+              "executable_sha256": executable_sha256,
+              "download_url": f"{server_url}/{repository}/releases/download/{version}/{name}.zip",
+          }
+          with open("release-manifest.json", "w", encoding="utf-8") as stream:
+              json.dump(manifest, stream, indent=2)
+              stream.write("\n")
+          PY
+
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "${GITHUB_REF_NAME}" \
+            hermes-egress-proxy-*-windows-amd64.zip \
+            hermes-egress-proxy-*-windows-amd64.zip.sha256 \
+            release-manifest.json \
+            --title "${GITHUB_REF_NAME}" \
+            --generate-notes
