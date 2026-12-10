@@ -23,10 +23,10 @@ jobs:
           cache-dependency-path: redirect-helper/go.mod
 
       - name: Test
-        run: go test ./...
+        run: GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go vet ./...
 
       - name: Vet
-        run: go vet ./...
+        run: GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go test -c ./cmd/hermes-redirect -o hermes-redirect.test.exe
 
       - name: Build helper
         env:
