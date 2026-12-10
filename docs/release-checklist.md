@@ -25,7 +25,7 @@ The release candidate must pass all four checks from a fresh copy of the source 
 
 ## Helper release
 
-- [ ] Create the public GitHub repository.
+- [x] Create the public GitHub repository: https://github.com/Kernien/hermes-egress-proxy
 - [ ] Configure the real repository owner and release URL.
 - [ ] Build `hermes-redirect.exe` from source.
 - [ ] Download the pinned WinDivert runtime and verify archive, DLL, SYS hashes, and driver signature.
