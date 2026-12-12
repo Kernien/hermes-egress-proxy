@@ -1,7 +1,7 @@
 {
-  "version": "v0.1.8",
-  "filename": "hermes-egress-proxy-v0.1.8-windows-amd64.zip",
-  "sha256": "9d71e9f79511874c0909d940a9f38d3c069cb742ac76f6f5fc1668ef7a736e1d",
-  "executable_sha256": "d4953970b1f2e51967ee03a580cf2fe87d89d26868a7a14219e3266bda6b039f",
-  "download_url": "https://github.com/Kernien/hermes-egress-proxy/releases/download/v0.1.8/hermes-egress-proxy-v0.1.8-windows-amd64.zip"
+  "version": "v0.1.9",
+  "filename": "hermes-egress-proxy-v0.1.9-windows-amd64.zip",
+  "sha256": "6ed6e6a3d17869301a246e13796922ff1b493c4bbad7a419e394cd8209c1aa22",
+  "executable_sha256": "dc19c487117931a51b53e9657e1268664d0a916bad7991efb181c1607e281903",
+  "download_url": "https://github.com/Kernien/hermes-egress-proxy/releases/download/v0.1.9/hermes-egress-proxy-v0.1.9-windows-amd64.zip"
 }
