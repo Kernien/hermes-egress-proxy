@@ -67,6 +67,8 @@ def read_profiles(config: dict[str, Any]) -> tuple[list[ProxyProfile], str | Non
                 profiles = [ProxyProfile("default", "Default", _validate_url(legacy_url))]
             except ValueError:
                 profiles = []
+    if section is plugin_settings and plugin_settings.get("enabled") is False:
+        return profiles, None
     active = section.get("active_profile")
     active_id = active if isinstance(active, str) and any(p.id == active for p in profiles) else None
     if active_id is None and profiles:

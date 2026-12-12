@@ -17,7 +17,7 @@ import httpx
 from fastapi import APIRouter, HTTPException
 
 from agent.secret_scope import get_secret_str
-from hermes_cli.config import load_config_readonly
+from hermes_cli.config import load_config, load_config_readonly, save_config
 
 
 router = APIRouter()
@@ -39,6 +39,7 @@ def _load_local_module(module_name: str, filename: str):
 _profile_module = _load_local_module("hermes_egress_proxy_profiles", "../proxy_profiles.py")
 read_profiles = _profile_module.read_profiles
 serialize_profiles = _profile_module.serialize_profiles
+select_profile = _profile_module.select_profile
 _helper_module = _load_local_module("hermes_egress_proxy_helper", "helper_manager.py")
 HelperConfig = _helper_module.HelperConfig
 HelperLaunchError = _helper_module.HelperLaunchError
@@ -173,6 +174,68 @@ def proxies() -> dict[str, object]:
     config = load_config_readonly()
     profiles, active_id = read_profiles(config)
     return {"profiles": serialize_profiles(profiles), "active_profile": active_id}
+
+
+@router.post("/proxies/select")
+def select_proxy(payload: dict[str, object]) -> dict[str, object]:
+    """Persist the selected profile without touching protected credentials."""
+    profile_id = payload.get("profile_id")
+    if not isinstance(profile_id, str):
+        raise HTTPException(status_code=400, detail="profile_id is required")
+    config = load_config()
+    try:
+        selected = select_profile(config, profile_id)
+    except ValueError:
+        raise HTTPException(status_code=400, detail="unknown proxy profile") from None
+
+    plugins = config.setdefault("plugins", {})
+    if not isinstance(plugins, dict):
+        raise HTTPException(status_code=400, detail="plugin settings are invalid")
+    entries = plugins.setdefault("entries", {})
+    if not isinstance(entries, dict):
+        raise HTTPException(status_code=400, detail="plugin settings are invalid")
+    entry = entries.setdefault("hermes-egress-proxy", {})
+    if not isinstance(entry, dict):
+        raise HTTPException(status_code=400, detail="plugin settings are invalid")
+    settings = entry.setdefault("settings", {})
+    if not isinstance(settings, dict):
+        raise HTTPException(status_code=400, detail="plugin settings are invalid")
+    profiles, _ = read_profiles(config)
+    settings["profiles"] = serialize_profiles(profiles)
+    settings["active_profile"] = selected
+    settings["enabled"] = True
+    save_config(config, merge_existing=True, preserve_keys={
+        ("plugins", "entries", "hermes-egress-proxy", "settings", "enabled"),
+        ("plugins", "entries", "hermes-egress-proxy", "settings", "active_profile"),
+    })
+    return {"active_profile": selected, "restart_required": True}
+
+
+@router.post("/proxies/disable")
+def disable_proxy() -> dict[str, object]:
+    """Disable proxy routing while preserving the saved profiles and secrets."""
+    config = load_config()
+    plugins = config.setdefault("plugins", {})
+    if not isinstance(plugins, dict):
+        raise HTTPException(status_code=400, detail="plugin settings are invalid")
+    entries = plugins.setdefault("entries", {})
+    if not isinstance(entries, dict):
+        raise HTTPException(status_code=400, detail="plugin settings are invalid")
+    entry = entries.setdefault("hermes-egress-proxy", {})
+    if not isinstance(entry, dict):
+        raise HTTPException(status_code=400, detail="plugin settings are invalid")
+    settings = entry.setdefault("settings", {})
+    if not isinstance(settings, dict):
+        raise HTTPException(status_code=400, detail="plugin settings are invalid")
+    profiles, _ = read_profiles(config)
+    settings["profiles"] = serialize_profiles(profiles)
+    settings["active_profile"] = ""
+    settings["enabled"] = False
+    save_config(config, merge_existing=True, preserve_keys={
+        ("plugins", "entries", "hermes-egress-proxy", "settings", "enabled"),
+        ("plugins", "entries", "hermes-egress-proxy", "settings", "active_profile"),
+    })
+    return {"status": "disabled", "restart_required": True}
 
 
 @router.get("/helper/status")

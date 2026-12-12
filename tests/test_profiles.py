@@ -33,3 +33,22 @@ class ProxyProfileTests(unittest.TestCase):
             add_profile(config, "Office", "socks5://user:pass@office.example:1080")
         with self.assertRaisesRegex(ValueError, "already exists"):
             add_profile(config, "Home", "http://other.example:8080")
+
+    def test_disabled_plugin_profile_has_no_active_route(self) -> None:
+        profiles, active = read_profiles({
+            "plugins": {
+                "entries": {
+                    "hermes-egress-proxy": {
+                        "settings": {
+                            "enabled": False,
+                            "profiles": [
+                                {"id": "office", "name": "Office", "url": "socks5://proxy.example:1080"},
+                            ],
+                            "active_profile": "office",
+                        }
+                    }
+                }
+            }
+        })
+        self.assertEqual([profile.id for profile in profiles], ["office"])
+        self.assertIsNone(active)
