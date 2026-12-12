@@ -1,4 +1,5 @@
 from pathlib import Path
+import shutil
 import tempfile
 import unittest
 from unittest.mock import MagicMock, patch
@@ -130,3 +131,24 @@ class HelperReleaseTests(unittest.TestCase):
                 output.writestr("hermes-redirect.exe", b"binary")
             with self.assertRaisesRegex(ValueError, "missing"):
                 install_helper_archive(incomplete, root / "incomplete-dist")
+
+    def test_skips_overwriting_identical_existing_runtime_file(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            dist = root / "dist"
+            dist.mkdir()
+            (dist / "WinDivert64.sys").write_bytes(b"WinDivert64.sys")
+            archive = root / "helper.zip"
+            with ZipFile(archive, "w") as output:
+                for name in ("hermes-redirect.exe", "WinDivert.dll", "WinDivert64.sys"):
+                    output.writestr(name, name.encode())
+            real_copyfile = shutil.copyfile
+
+            def guarded_copy(src: Path, dst: Path):
+                if Path(dst).name == "WinDivert64.sys":
+                    raise PermissionError("locked driver")
+                return real_copyfile(src, dst)
+
+            with patch("dashboard.helper_release.shutil.copyfile", side_effect=guarded_copy):
+                published = install_helper_archive(archive, dist)
+            self.assertEqual([path.name for path in published], ["hermes-redirect.exe", "WinDivert.dll", "WinDivert64.sys"])

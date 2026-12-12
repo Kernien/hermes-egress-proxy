@@ -172,6 +172,7 @@ def install_helper_archive(
         published: list[Path] = []
         for source in staged_files:
             target = destination / source.name
-            shutil.copyfile(source, target)
+            if not (target.is_file() and sha256_file(target) == sha256_file(source)):
+                shutil.copyfile(source, target)
             published.append(target)
         return tuple(published)
