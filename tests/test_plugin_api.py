@@ -150,15 +150,23 @@ class PluginApiTests(unittest.TestCase):
     def test_create_proxy_persists_profile_without_credentials(self) -> None:
         config = {"plugins": {"entries": {"hermes-egress-proxy": {"settings": {"enabled": True, "profiles": []}}}}}
         with patch.object(plugin_api, "load_config", return_value=config), \
+                patch.object(plugin_api, "load_config_readonly", side_effect=lambda: config), \
                 patch.object(plugin_api, "save_config") as save_config:
             payload = plugin_api.create_proxy({"name": "Office", "url": "socks5://proxy.example:1080"})
         self.assertEqual(payload["active_profile"], "office")
+        self.assertTrue(payload["saved"])
+        self.assertFalse(payload["applied"])
         self.assertTrue(payload["restart_required"])
         saved = save_config.call_args.args[0]["plugins"]["entries"]["hermes-egress-proxy"]["settings"]
         self.assertEqual(saved["profiles"], [{"id": "office", "name": "Office", "url": "socks5://proxy.example:1080"}])
         self.assertNotIn("credentials", saved)
 
     def test_delete_proxy_removes_profile_and_disables_if_active(self) -> None:
+        stopped = []
+        manager = SimpleNamespace(
+            snapshot=lambda: SimpleNamespace(status="active", message="running", pid=321),
+            stop=lambda: stopped.append(True) or SimpleNamespace(status="inactive", message="stopped", pid=None),
+        )
         config = {
             "plugins": {
                 "entries": {
@@ -175,14 +183,49 @@ class PluginApiTests(unittest.TestCase):
                 }
             }
         }
-        with patch.object(plugin_api, "load_config", return_value=config), \
+        with patch.object(plugin_api, "_HELPER_MANAGER", manager), \
+                patch.object(plugin_api, "load_config", return_value=config), \
+                patch.object(plugin_api, "load_config_readonly", side_effect=lambda: config), \
                 patch.object(plugin_api, "save_config") as save_config:
             payload = plugin_api.delete_proxy("office")
+        self.assertEqual(stopped, [True])
         self.assertIsNone(payload["active_profile"])
+        self.assertTrue(payload["saved"])
+        self.assertFalse(payload["applied"])
+        self.assertTrue(payload["restart_required"])
         self.assertEqual([p["id"] for p in payload["profiles"]], ["home"])
         saved = save_config.call_args.args[0]["plugins"]["entries"]["hermes-egress-proxy"]["settings"]
         self.assertFalse(saved["enabled"])
         self.assertEqual(saved["active_profile"], "")
+
+    def test_create_and_delete_fail_when_read_back_does_not_confirm_write(self) -> None:
+        empty_on_disk = {"plugins": {"entries": {"hermes-egress-proxy": {"settings": {"enabled": True, "profiles": []}}}}}
+        working_create = {"plugins": {"entries": {"hermes-egress-proxy": {"settings": {"enabled": True, "profiles": []}}}}}
+        with patch.object(plugin_api, "load_config", return_value=working_create), \
+                patch.object(plugin_api, "load_config_readonly", return_value=empty_on_disk), \
+                patch.object(plugin_api, "save_config"):
+            with self.assertRaisesRegex(Exception, "not persisted"):
+                plugin_api.create_proxy({"name": "Office", "url": "socks5://proxy.example:1080"})
+
+        still_present = {
+            "plugins": {"entries": {"hermes-egress-proxy": {"settings": {
+                "enabled": True,
+                "active_profile": "office",
+                "profiles": [{"id": "office", "name": "Office", "url": "socks5://proxy.example:1080"}],
+            }}}}
+        }
+        working_delete = {
+            "plugins": {"entries": {"hermes-egress-proxy": {"settings": {
+                "enabled": True,
+                "active_profile": "office",
+                "profiles": [{"id": "office", "name": "Office", "url": "socks5://proxy.example:1080"}],
+            }}}}
+        }
+        with patch.object(plugin_api, "load_config", return_value=working_delete), \
+                patch.object(plugin_api, "load_config_readonly", return_value=still_present), \
+                patch.object(plugin_api, "save_config"):
+            with self.assertRaisesRegex(Exception, "not persisted"):
+                plugin_api.delete_proxy("office")
 
     def test_status_reports_saved_vs_applied_restart_required(self) -> None:
         config = {

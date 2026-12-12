@@ -294,7 +294,20 @@ def create_proxy(payload: dict[str, object]) -> dict[str, object]:
         settings["enabled"] = True
         returned_active = active_id
     save_config(config, merge_existing=True, preserve_keys=_SETTINGS_PRESERVE_KEYS)
-    return {"profiles": serialized, "active_profile": returned_active, "restart_required": not was_disabled}
+    persisted_profiles, _ = read_profiles(load_config_readonly())
+    if [p.id for p in persisted_profiles] != [item["id"] for item in serialized]:
+        raise HTTPException(status_code=500, detail="proxy profile creation was not persisted")
+    restart_required = not was_disabled
+    if restart_required:
+        global _PENDING_RESTART
+        _PENDING_RESTART = True
+    return {
+        "profiles": serialized,
+        "active_profile": returned_active,
+        "saved": True,
+        "applied": False,
+        "restart_required": restart_required,
+    }
 
 
 @router.delete("/proxies/{profile_id}")
@@ -305,6 +318,8 @@ def delete_proxy(profile_id: str) -> dict[str, object]:
         profiles, next_active = remove_profile(config, profile_id)
     except ValueError:
         raise HTTPException(status_code=404, detail="unknown proxy profile") from None
+    if next_active is None and _HELPER_MANAGER.snapshot().status in {"active", "starting", "degraded"}:
+        _HELPER_MANAGER.stop()
     settings = _plugin_settings(config)
     serialized = serialize_profiles(profiles)
     settings["profiles"] = serialized
@@ -314,7 +329,18 @@ def delete_proxy(profile_id: str) -> dict[str, object]:
     else:
         settings["active_profile"] = next_active
     save_config(config, merge_existing=True, preserve_keys=_SETTINGS_PRESERVE_KEYS)
-    return {"profiles": serialized, "active_profile": next_active, "restart_required": True}
+    persisted_profiles, _ = read_profiles(load_config_readonly())
+    if any(p.id == profile_id for p in persisted_profiles):
+        raise HTTPException(status_code=500, detail="proxy profile deletion was not persisted")
+    global _PENDING_RESTART
+    _PENDING_RESTART = True
+    return {
+        "profiles": serialized,
+        "active_profile": next_active,
+        "saved": True,
+        "applied": False,
+        "restart_required": True,
+    }
 
 
 @router.post("/proxies/select")

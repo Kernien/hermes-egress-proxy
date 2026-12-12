@@ -30,7 +30,7 @@ Evidence is tracked separately across four categories: `provider-hook`, `transpa
 | Unverified, forged-attribute, closed, or stale `http_client` passed through `super().build_client_kwargs_extras()` | `hook-covered` (plugin-level policy) | Rejected by `is_bound_proxy_client()` (`ValueError`), which checks object identity in a private `WeakKeyDictionary`, `not client.is_closed`, `trust_env=False`, active profile ID, and normalized proxy URL. Note: this verifies origin inside the plugin process only; runtime enforcement still depends on Hermes core (see blocker below). |
 | Local loopback endpoints (`lmstudio`, `localhost`, `127.0.0.1`, `::1`) | `hook-covered` | Intentionally bypassed so local models keep working when proxy mode is enabled. |
 | Dashboard `/status`, `/proxies`, `/proxies/select`, `/proxies/disable` | `runtime lifecycle` (`live-tested` + unit tests) | Verifies read-back after `save_config()`, honest `saved` vs `applied` vs `restart_required` states (`applied: false` before restart), backend helper stop on disable, and profile/credential preservation. |
-| Optional Windows `hermes-redirect` helper (`IPv4/TCP`, Hermes process tree) | `transparent-helper` (`E2E-verified` on Windows) | Verified separately from provider hooks via GitHub build provenance attestation (`actions/attest-build-provenance`), SHA-256 pinning, and native Hermes ticket lifecycle tests. |
+| Optional Windows `hermes-redirect` helper (`IPv4/TCP`, Hermes process tree) | `transparent-helper` (`artifact/lifecycle-verified` on Windows) | Verified separately from provider hooks via GitHub build provenance attestation (`actions/attest-build-provenance`), SHA-256 pinning, archive install checks, and native Hermes ticket lifecycle tests. Full traffic correlation (`helper off` vs `helper on` + unrelated process) requires a dedicated manual Windows UAC run. |
 | Native `anthropic_messages` (`anthropic`, `minimax`, `commandcode-anthropic`) and `bedrock_converse` | `unsupported/unverified` (provider transport) | Core SDK constructors do not consult `ProviderProfile.build_client_kwargs_extras()` (tracked upstream in `NousResearch/hermes-agent#168736`). On Windows, `IPv4/TCP` traffic can be routed via the optional helper. |
 | Auxiliary / raw HTTP clients, OAuth refresh / device-login, WebSocket, IPv6, UDP/QUIC, external CLIs | `unsupported/unverified` | Not controlled by `ProviderProfile.build_client_kwargs_extras()`; not claimed as covered. |
 
@@ -77,7 +77,7 @@ The following are not claimed without a dedicated end-to-end test:
 ## Security invariants
 
 - Proxy credentials never belong in the profile config, proxy URL, command line, status response, or logs.
-- Provider proxy-only mode rejects unverified fallback routes and fails closed on proxy failure.
+- Provider proxy-only mode rejects unverified fallback routes and unverified/stale `http_client` instances at the plugin hook level (strict runtime fail-closed enforcement depends on Hermes core propagating hook rejections, `NousResearch/hermes-agent#168736`).
 - Losing the helper control connection changes status to degraded; it does not silently disable the feature.
 - The helper is process-scoped and is not a system-wide Windows proxy or VPN.
 - Helper release packages must pin and checksum their WinDivert runtime.

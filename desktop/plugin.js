@@ -208,6 +208,9 @@ function ProxyManagePage({ ctx }) {
       setProfiles(profileResult.profiles ?? [])
       setActiveProfile(profileResult.active_profile ?? null)
       setStatus(statusResult)
+      if (statusResult && 'restart_required' in statusResult) {
+        setRestartRequired(Boolean(statusResult.restart_required))
+      }
     } catch {
       setStatus({ status: 'unreachable' })
     } finally {
@@ -441,6 +444,9 @@ function ProxyIndicator({ ctx }) {
           setRelease(releaseResult)
           setProfiles(profileResult.profiles ?? [])
           setActiveProfile(profileResult.active_profile ?? null)
+          if (result && 'restart_required' in result) {
+            setRestartRequired(Boolean(result.restart_required))
+          }
         }
       } catch {
         if (live) {

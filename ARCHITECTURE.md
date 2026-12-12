@@ -142,10 +142,13 @@ OAuth flow, external CLI, or SDK uses that route unless the optional process-lev
 
 ## Scope of claims
 
-The first release targets native Codex and Gemini HTTP requests while preserving Hermes OAuth, headers,
-Responses API handling, and event processing. Claude, Antigravity, external command-line
-clients, OAuth login/refresh traffic, and SDKs with independent transports require explicit
-end-to-end tests before being advertised as supported.
+Hook-covered provider scope targets registered Hermes `chat_completions` and `codex_responses`
+providers (bypassing local loopback endpoints such as `lmstudio`, `localhost`, and `127.0.0.1`)
+while preserving Hermes OAuth, headers, Responses API handling, and event processing. Native
+`anthropic_messages` (`anthropic`, `minimax`, `commandcode-anthropic`), AWS `bedrock`, external
+command-line clients, OAuth login/refresh traffic, and SDKs with independent transports remain
+`unsupported/unverified` by the provider hook alone until explicitly tested or supported by
+upstream core seams (`NousResearch/hermes-agent#168736`).
 
 ## Verification gates
 
