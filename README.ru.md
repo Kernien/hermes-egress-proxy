@@ -1,5 +1,7 @@
 # Hermes Egress Proxy
 
+![Hermes Egress Proxy](docs/banner.png)
+
 [English](README.md) | **Русский**
 
 Опциональный плагин для Hermes, который направляет поддерживаемый модельный трафик через именованные профили HTTP(S)/SOCKS5-прокси и добавляет индикатор состояния в Hermes Desktop (с автоматическим переключением языка интерфейса English / Русский).

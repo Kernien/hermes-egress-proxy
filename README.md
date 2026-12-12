@@ -1,5 +1,7 @@
 # Hermes Egress Proxy
 
+![Hermes Egress Proxy](docs/banner.png)
+
 **English** | [Русский](README.ru.md)
 
 An optional Hermes plugin that routes supported model traffic through a profile-scoped HTTP or SOCKS5 proxy and adds a Desktop status indicator (with English and Russian UI).
