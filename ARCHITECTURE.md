@@ -87,9 +87,9 @@ change its route.
 
 ## Non-negotiable routing invariants
 
-The provider half is fail-closed:
+At the plugin hook level, the provider half enforces fail-closed policy (strict runtime enforcement additionally depends on Hermes core propagating hook rejections, tracked in `NousResearch/hermes-agent#168736`):
 
-1. Every model request and model response is sent through the configured proxy-bound transport.
+1. Every hook-covered model client constructed by the plugin is bound to the active profile proxy with `trust_env=False`.
 2. Direct connections, ambient `HTTP_PROXY`/`HTTPS_PROXY` settings, alternate emergency routes,
    and silent provider fallbacks are forbidden while proxy mode is enabled.
 3. If the proxy cannot connect, the model operation returns an error; it never retries directly.

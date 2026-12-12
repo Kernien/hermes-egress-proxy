@@ -82,13 +82,15 @@ plugins:
 
 ## Маршрутизация и границы поддержки
 
-Провайдерный транспорт работает в режиме **fail-closed**:
+На уровне **хука плагина** провайдерная часть применяет fail-closed политику:
 
-- при включённом режиме прокси прямой обход (direct fallback) запрещён;
-- сбой прокси не отключает плагин и не стирает сохранённые профили;
-- непроверенные `fallback_providers` / `fallback_model` отклоняются при активном прокси.
+- плагин отклоняет непроверенные, закрытые или устаревшие объекты `http_client`, а также `fallback_providers` / `fallback_model` внутри `build_client_kwargs_extras()`;
+- созданные `httpx`-клиенты используют `trust_env=False` и при недоступности прокси завершаются ошибкой без прямого обхода;
+- сбой прокси не отключает плагин и не стирает сохранённые профили.
 
-Подтверждённая область провайдерного транспорта охватывает все зарегистрированные провайдеры Hermes в режимах `chat_completions` и `codex_responses` (кроме локального `lmstudio` и loopback `base_url`). Без отдельных сквозных тестов **не заявляется** покрытие провайдерным транспортом для:
+> **Важно про runtime-гарантию:** строгое runtime fail-closed поведение зависит также от того, пробрасывает ли ядро Hermes исключения из `build_client_kwargs_extras()` и как оно разрешает приоритет `http_client` (`NousResearch/hermes-agent#168736`). До этого upstream-изменения политика уровня плагина и runtime-гарантия разделяются явно; подробности см. в [`docs/verification.md`](docs/verification.md).
+
+Область `hook-covered` охватывает зарегистрированные провайдеры Hermes в режимах `chat_completions` и `codex_responses` (кроме локального `lmstudio` и loopback `base_url`), при этом динамическая обёртка по `api_mode` не приравнивается к `live-request-verified` для каждого внешнего API. Остаются `unsupported/unverified` на уровне провайдерного транспорта:
 
 - провайдеров с отдельным SDK вне `ProviderProfile.build_client_kwargs_extras()`: `anthropic_messages` (`anthropic`, `minimax`, `commandcode-anthropic`) и AWS `bedrock` (`bedrock_converse`) — на Windows их `IPv4/TCP`-трафик может перенаправлять опциональный `hermes-redirect` helper;
 - IPv6;

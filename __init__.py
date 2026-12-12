@@ -8,6 +8,7 @@ from pathlib import Path
 import sys
 from typing import Any
 from urllib.parse import urlsplit
+import weakref
 
 import httpx
 from providers import list_providers, register_provider
@@ -17,7 +18,10 @@ _PROXY_SECRET = "MODEL_PROXY_CREDENTIALS"
 _SUPPORTED_API_MODES = frozenset({"chat_completions", "codex_responses"})
 _EXCLUDED_PROVIDERS = frozenset({"lmstudio"})
 _WRAPPED_CLASSES: dict[type, type] = {}
-_BINDING_ATTR = "_hermes_egress_proxy_binding"
+_CLIENT_REGISTRY: weakref.WeakKeyDictionary[httpx.Client | httpx.AsyncClient, tuple[str | None, str]] = (
+    weakref.WeakKeyDictionary()
+)
+_UNWRAPPED_PROVIDERS: set[str] = set()
 _LAST_ACTIVE_PROFILE_ID: str | None = None
 
 
@@ -130,8 +134,10 @@ def _proxy_settings() -> tuple[str, tuple[str, str] | None]:
 
 
 def is_bound_proxy_client(client: Any, *, profile_id: str | None, proxy_url: str) -> bool:
-    """Return True only for a plugin-constructed httpx client bound to the active profile/URL with trust_env=False."""
+    """Return True only for an open, plugin-registered httpx client bound to the active profile/URL with trust_env=False."""
     if not isinstance(client, (httpx.Client, httpx.AsyncClient)):
+        return False
+    if getattr(client, "is_closed", True) is not False:
         return False
     if getattr(client, "_trust_env", True) is not False:
         return False
@@ -139,7 +145,7 @@ def is_bound_proxy_client(client: Any, *, profile_id: str | None, proxy_url: str
         expected = (profile_id, _normalize_proxy_url(proxy_url))
     except ValueError:
         return False
-    return getattr(client, _BINDING_ATTR, None) == expected
+    return _CLIENT_REGISTRY.get(client) == expected
 
 
 def build_proxy_http_client(
@@ -150,7 +156,7 @@ def build_proxy_http_client(
     api_mode: str = "chat_completions",
     is_async: bool = False,
 ) -> httpx.Client | httpx.AsyncClient:
-    """Construct a fresh proxy-bound httpx client (sync or async) with trust_env=False."""
+    """Construct a fresh proxy-bound httpx client (sync or async) with trust_env=False and register its identity."""
     normalized = _normalize_proxy_url(url)
     timeout = (
         httpx.Timeout(connect=15.0, read=None, write=15.0, pool=10.0)
@@ -163,12 +169,14 @@ def build_proxy_http_client(
         client = client_cls(proxy=proxy, trust_env=False, timeout=timeout)
     except Exception as exc:
         raise ValueError("Failed to construct proxy-bound HTTP client") from exc
-    setattr(client, _BINDING_ATTR, (profile_id, normalized))
+    _CLIENT_REGISTRY[client] = (profile_id, normalized)
     return client
 
 
 class _ProxyProviderMixin:
     """Inject a fresh proxy-bound httpx.Client into OpenAI/Responses provider kwargs."""
+
+    __slots__ = ()
 
     def build_client_kwargs_extras(self, **context: Any) -> dict[str, Any]:
         extras = dict(super().build_client_kwargs_extras(**context))  # type: ignore[misc]
@@ -195,18 +203,38 @@ class _ProxyProviderMixin:
         return extras
 
 
+def _iter_slot_names(cls: type) -> list[str]:
+    names: list[str] = []
+    seen: set[str] = set()
+    for base in cls.__mro__:
+        raw_slots = base.__dict__.get("__slots__", ())
+        if isinstance(raw_slots, str):
+            raw_slots = (raw_slots,)
+        for slot in raw_slots:
+            if slot in {"__dict__", "__weakref__"} or slot in seen:
+                continue
+            seen.add(slot)
+            names.append(slot)
+    return names
+
+
 def wrap_provider_profile(profile: ProviderProfile) -> ProviderProfile:
-    """Return a non-mutating proxy-aware subclass instance preserving all profile fields and hooks."""
+    """Return a non-mutating proxy-aware subclass instance preserving __dict__, __slots__, and frozen fields."""
     if isinstance(profile, _ProxyProviderMixin):
         return profile
     base_cls = type(profile)
     wrapped_cls = _WRAPPED_CLASSES.get(base_cls)
     if wrapped_cls is None:
-        wrapped_cls = type(f"Proxy{base_cls.__name__}", (_ProxyProviderMixin, base_cls), {})
+        namespace = {"__slots__": ()} if "__dict__" not in dir(profile) else {}
+        wrapped_cls = type(f"Proxy{base_cls.__name__}", (_ProxyProviderMixin, base_cls), namespace)
         _WRAPPED_CLASSES[base_cls] = wrapped_cls
     instance = object.__new__(wrapped_cls)
-    for attr_name, attr_val in vars(profile).items():
-        object.__setattr__(instance, attr_name, attr_val)
+    if hasattr(profile, "__dict__"):
+        for attr_name, attr_val in vars(profile).items():
+            object.__setattr__(instance, attr_name, attr_val)
+    for slot_name in _iter_slot_names(base_cls):
+        if hasattr(profile, slot_name):
+            object.__setattr__(instance, slot_name, getattr(profile, slot_name))
     return instance
 
 
@@ -223,7 +251,15 @@ def _register_supported_providers() -> None:
     for profile in list_providers():
         if profile.api_mode not in _SUPPORTED_API_MODES or profile.name in _EXCLUDED_PROVIDERS:
             continue
-        register_provider(wrap_provider_profile(profile))
+        if isinstance(profile, _ProxyProviderMixin):
+            registered_names.add(profile.name)
+            continue
+        try:
+            wrapped = wrap_provider_profile(profile)
+        except (TypeError, AttributeError):
+            _UNWRAPPED_PROVIDERS.add(profile.name)
+            continue
+        register_provider(wrapped)
         registered_names.add(profile.name)
 
     if "openai-codex" not in registered_names:

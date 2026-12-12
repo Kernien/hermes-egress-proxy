@@ -1,5 +1,5 @@
 name: hermes-egress-proxy
-version: 0.1.8
+version: 0.1.9
 description: Route supported Hermes model traffic through a profile-scoped HTTP or SOCKS5 proxy, with an optional Windows IPv4/TCP process helper and Desktop status.
 kind: model-provider
 requires_hermes: ">=0.23.6"

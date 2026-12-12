@@ -88,14 +88,15 @@ The helper does not start from a read-only status request. If the proxy disappea
 
 ## Routing and support boundary
 
-The provider half is fail-closed:
+At the **plugin hook level**, the provider half enforces a fail-closed policy:
 
-- no direct fallback is allowed while proxy-only mode is enabled;
-- proxy failures do not disable the plugin or clear its configuration;
-- retries use only the configured proxy;
-- unverified fallback providers are rejected in proxy-only mode.
+- the plugin rejects unverified, closed, or stale `http_client` objects and unverified `fallback_providers` / `fallback_model` inside `build_client_kwargs_extras()`;
+- constructed `httpx` clients use `trust_env=False` and fail closed on proxy outage without direct fallback;
+- proxy failures do not disable the plugin or clear its saved configuration.
 
-Verified provider scope covers all registered Hermes `chat_completions` and `codex_responses` providers (40+ providers including `openai-codex`, `gemini`, `openrouter`, `deepseek`, `xai`, `alibaba`, `fireworks`, `deepinfra`, `huggingface`, `kimi-coding`, `qwen-oauth`, `nvidia`, `nous`, `vertex`, and `custom` non-loopback endpoints). Local loopback endpoints (`lmstudio`, `localhost`, `127.0.0.1`) are intentionally bypassed so local models keep working. The following use separate transports outside `ProviderProfile.build_client_kwargs_extras()` or require separate end-to-end verification and are not claimed as covered by the provider transport alone:
+> **Runtime enforcement note:** Strict runtime fail-closed enforcement also depends on Hermes core propagating exceptions from `build_client_kwargs_extras()` and honoring `http_client` precedence (`NousResearch/hermes-agent#168736`). Until that upstream seam is updated, plugin-level rejection is documented separately from guaranteed runtime enforcement; see [`docs/verification.md`](docs/verification.md).
+
+Hook-covered provider scope includes registered Hermes `chat_completions` and `codex_responses` providers (dynamically wrapped via `providers.list_providers()` / `providers.register_provider()`, with local loopback endpoints such as `lmstudio`, `localhost`, and `127.0.0.1` intentionally bypassed). Shared `api_mode` wrapping is classified as `hook-covered`, not `live-request-verified` against every external API. The following use separate transports outside `ProviderProfile.build_client_kwargs_extras()` or require separate end-to-end verification and remain `unsupported/unverified` by the provider transport alone:
 
 - `anthropic_messages` native SDK providers (`anthropic`, `minimax`, `commandcode-anthropic`) and AWS `bedrock` (`bedrock_converse`) — on Windows, the optional `hermes-redirect` helper covers their `IPv4/TCP` traffic;
 - IPv6;

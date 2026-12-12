@@ -261,6 +261,68 @@ class ProxyPolicyTests(unittest.TestCase):
                 proxy_plugin.build_proxy_http_client("socks5://127.0.0.1:1080", ("user", "super-secret-pass"), profile_id="office")
         self.assertNotIn("super-secret-pass", str(ctx.exception))
 
+    def test_forged_attribute_and_closed_client_are_rejected(self) -> None:
+        forged = proxy_plugin.httpx.Client(trust_env=False)
+        forged._hermes_egress_proxy_binding = ("office", "socks5://127.0.0.1:1080")  # type: ignore[attr-defined]
+        bound_sync = proxy_plugin.build_proxy_http_client("socks5://127.0.0.1:1080", None, profile_id="office")
+        bound_async = proxy_plugin.build_proxy_http_client("socks5://127.0.0.1:1080", None, profile_id="office", is_async=True)
+        try:
+            self.assertFalse(proxy_plugin.is_bound_proxy_client(forged, profile_id="office", proxy_url="socks5://127.0.0.1:1080"))
+            self.assertTrue(proxy_plugin.is_bound_proxy_client(bound_sync, profile_id="office", proxy_url="socks5://127.0.0.1:1080"))
+            bound_sync.close()
+            self.assertFalse(proxy_plugin.is_bound_proxy_client(bound_sync, profile_id="office", proxy_url="socks5://127.0.0.1:1080"))
+            import asyncio
+            asyncio.run(bound_async.aclose())
+            self.assertFalse(proxy_plugin.is_bound_proxy_client(bound_async, profile_id="office", proxy_url="socks5://127.0.0.1:1080"))
+        finally:
+            forged.close()
+            if not bound_sync.is_closed:
+                bound_sync.close()
+
+    def test_wrap_provider_profile_supports_slots_and_frozen_dataclass(self) -> None:
+        from dataclasses import dataclass
+
+        @dataclass(frozen=True, slots=True)
+        class FrozenSlottedProfile:
+            name: str
+            api_mode: str = "chat_completions"
+            base_url: str = "https://api.example.com/v1"
+
+            def build_client_kwargs_extras(self, **context):
+                return {"default_headers": {"X-Slot": "yes"}}
+
+        original = FrozenSlottedProfile(name="slotted-provider")
+        wrapped = proxy_plugin.wrap_provider_profile(original)  # type: ignore[arg-type]
+        self.assertIsInstance(wrapped, FrozenSlottedProfile)
+        self.assertEqual(wrapped.name, "slotted-provider")
+        with patch.object(proxy_plugin, "_proxy_settings", return_value=("socks5://127.0.0.1:1080", None)):
+            extras = wrapped.build_client_kwargs_extras(base_url="https://api.example.com/v1")
+        try:
+            self.assertEqual(extras["default_headers"], {"X-Slot": "yes"})
+            self.assertIn("http_client", extras)
+        finally:
+            extras["http_client"].close()
+
+    def test_repeated_register_supported_providers_is_idempotent(self) -> None:
+        registry: dict[str, proxy_plugin.ProviderProfile] = {
+            "openrouter": proxy_plugin.ProviderProfile(name="openrouter", api_mode="chat_completions", base_url="https://openrouter.ai/api/v1"),
+            "openai-codex": proxy_plugin.ProviderProfile(name="openai-codex", api_mode="codex_responses", base_url="https://chatgpt.com/backend-api/codex"),
+            "gemini": proxy_plugin.ProviderProfile(name="gemini", api_mode="chat_completions", base_url="https://generativelanguage.googleapis.com/v1beta"),
+        }
+        calls: list[str] = []
+
+        def fake_register(profile: proxy_plugin.ProviderProfile) -> None:
+            calls.append(profile.name)
+            registry[profile.name] = profile
+
+        with patch.object(proxy_plugin, "list_providers", side_effect=lambda: list(registry.values())), \
+                patch.object(proxy_plugin, "register_provider", side_effect=fake_register):
+            proxy_plugin._register_supported_providers()
+            first_pass = list(calls)
+            proxy_plugin._register_supported_providers()
+        self.assertEqual(sorted(first_pass), ["gemini", "openai-codex", "openrouter"])
+        self.assertEqual(calls, first_pass)
+
 
 if __name__ == "__main__":
     unittest.main()

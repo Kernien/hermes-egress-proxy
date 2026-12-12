@@ -105,6 +105,7 @@ def _capture_applied_state() -> _RouteState:
 
 
 _APPLIED_STATE = _capture_applied_state()
+_PENDING_RESTART = False
 
 
 def _configured_url() -> str:
@@ -214,21 +215,22 @@ def _helper_status() -> _HelperStatus:
 def status() -> dict[str, object]:
     config = load_config_readonly()
     saved = _read_route_state(config)
+    restart_required = _PENDING_RESTART or (saved != _APPLIED_STATE)
     try:
         result = _probe(_configured_url())
     except ValueError:
         return {
             "status": "invalid",
             "saved": {"enabled": saved.enabled, "active_profile": saved.active_profile},
-            "applied": {"enabled": _APPLIED_STATE.enabled, "active_profile": _APPLIED_STATE.active_profile},
-            "restart_required": saved != _APPLIED_STATE,
+            "applied": None if _PENDING_RESTART else {"enabled": _APPLIED_STATE.enabled, "active_profile": _APPLIED_STATE.active_profile},
+            "restart_required": restart_required,
         }
     payload: dict[str, object] = {
         "status": result.status,
         "protection_mode": "provider",
         "saved": {"enabled": saved.enabled, "active_profile": saved.active_profile},
-        "applied": {"enabled": _APPLIED_STATE.enabled, "active_profile": _APPLIED_STATE.active_profile},
-        "restart_required": saved != _APPLIED_STATE,
+        "applied": None if _PENDING_RESTART else {"enabled": _APPLIED_STATE.enabled, "active_profile": _APPLIED_STATE.active_profile},
+        "restart_required": restart_required,
     }
     if result.country_code is not None:
         payload["country_code"] = result.country_code
@@ -333,11 +335,15 @@ def select_proxy(payload: dict[str, object]) -> dict[str, object]:
     settings["active_profile"] = selected
     settings["enabled"] = True
     save_config(config, merge_existing=True, preserve_keys=_SETTINGS_PRESERVE_KEYS)
-    applied_matches = _APPLIED_STATE.enabled and _APPLIED_STATE.active_profile == selected
+    read_back = _read_route_state(load_config_readonly())
+    if not (read_back.enabled and read_back.active_profile == selected):
+        raise HTTPException(status_code=500, detail="proxy selection was not persisted")
+    global _PENDING_RESTART
+    _PENDING_RESTART = True
     return {
         "active_profile": selected,
         "saved": True,
-        "applied": applied_matches,
+        "applied": False,
         "restart_required": True,
     }
 
@@ -350,14 +356,22 @@ def disable_proxy() -> dict[str, object]:
     config = load_config()
     settings = _plugin_settings(config)
     profiles, _ = read_profiles(config)
+    expected_ids = [profile.id for profile in profiles]
     settings["profiles"] = serialize_profiles(profiles)
     settings["active_profile"] = ""
     settings["enabled"] = False
     save_config(config, merge_existing=True, preserve_keys=_SETTINGS_PRESERVE_KEYS)
+    persisted = load_config_readonly()
+    read_back = _read_route_state(persisted)
+    persisted_profiles, _ = read_profiles(persisted)
+    if read_back.enabled or read_back.active_profile is not None or [p.id for p in persisted_profiles] != expected_ids:
+        raise HTTPException(status_code=500, detail="proxy disable was not persisted")
+    global _PENDING_RESTART
+    _PENDING_RESTART = True
     return {
         "status": "disabled",
         "saved": True,
-        "applied": not _APPLIED_STATE.enabled,
+        "applied": False,
         "restart_required": True,
     }
 

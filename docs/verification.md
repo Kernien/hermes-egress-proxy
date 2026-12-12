@@ -20,26 +20,44 @@ upstream self-redirect exclusion, target-name normalization, lifecycle failures,
 The Python plugin suite covers profile isolation, provider URL/credential binding, fallback rejection,
 fail-closed provider clients, helper lifecycle, and status semantics.
 
-## Route classification matrix
+## Evidence categories & route classification matrix
+
+Evidence is tracked separately across four categories: `provider-hook`, `transparent-helper`, `runtime lifecycle`, and `traffic correlation`.
 
 | Route / surface | Classification | Evidence / boundary |
 | --- | --- | --- |
-| Registered `chat_completions` & `codex_responses` provider clients (`build_client_kwargs_extras`) | `E2E-verified` (socket recorder) | Verified via offline local HTTP proxy recorder (`tests/test_proxy_recorder_e2e.py`): two-profile isolation, retry retention, proxy outage fail-closed, ambient `HTTP_PROXY`/`HTTPS_PROXY`/`ALL_PROXY` ignored (`trust_env=False`). |
-| Unverified or stale `http_client` passed through `super().build_client_kwargs_extras()` | `hook-covered` | Rejected by `is_bound_proxy_client()` (`ValueError`), accepting only plugin-constructed clients matching active profile ID, normalized proxy URL, and `trust_env=False`. |
+| Registered `chat_completions` & `codex_responses` provider hook (`build_client_kwargs_extras`) | `client-construction-verified` / `hook-covered` | `tests/test_proxy_recorder_e2e.py` (socket-level integration test against a local HTTP proxy recorder) verifies that plugin-constructed `httpx.Client` instances route through the configured proxy, ignore ambient `HTTP_PROXY`/`HTTPS_PROXY`/`ALL_PROXY` (`trust_env=False`), isolate two profiles, keep retries on the proxy, and fail closed on proxy outage. It does **not** by itself prove full Hermes production `AIAgent` discovery/execution for every provider. |
+| Unverified, forged-attribute, closed, or stale `http_client` passed through `super().build_client_kwargs_extras()` | `hook-covered` (plugin-level policy) | Rejected by `is_bound_proxy_client()` (`ValueError`), which checks object identity in a private `WeakKeyDictionary`, `not client.is_closed`, `trust_env=False`, active profile ID, and normalized proxy URL. Note: this verifies origin inside the plugin process only; runtime enforcement still depends on Hermes core (see blocker below). |
 | Local loopback endpoints (`lmstudio`, `localhost`, `127.0.0.1`, `::1`) | `hook-covered` | Intentionally bypassed so local models keep working when proxy mode is enabled. |
-| Dashboard `/status`, `/proxies`, `/proxies/select`, `/proxies/disable` | `E2E-verified` | Live Gateway ticket tests + unit tests verify `saved` vs `applied` vs `restart_required`, backend helper stop on disable, and profile/credential preservation. |
-| Optional Windows `hermes-redirect` helper (`IPv4/TCP`, Hermes process tree) | `E2E-verified` (Windows) | Verified via GitHub build provenance attestation, SHA-256 pinning, and native Hermes ticket lifecycle tests. |
+| Dashboard `/status`, `/proxies`, `/proxies/select`, `/proxies/disable` | `runtime lifecycle` (`live-tested` + unit tests) | Verifies read-back after `save_config()`, honest `saved` vs `applied` vs `restart_required` states (`applied: false` before restart), backend helper stop on disable, and profile/credential preservation. |
+| Optional Windows `hermes-redirect` helper (`IPv4/TCP`, Hermes process tree) | `transparent-helper` (`E2E-verified` on Windows) | Verified separately from provider hooks via GitHub build provenance attestation (`actions/attest-build-provenance`), SHA-256 pinning, and native Hermes ticket lifecycle tests. |
 | Native `anthropic_messages` (`anthropic`, `minimax`, `commandcode-anthropic`) and `bedrock_converse` | `unsupported/unverified` (provider transport) | Core SDK constructors do not consult `ProviderProfile.build_client_kwargs_extras()` (tracked upstream in `NousResearch/hermes-agent#168736`). On Windows, `IPv4/TCP` traffic can be routed via the optional helper. |
 | Auxiliary / raw HTTP clients, OAuth refresh / device-login, WebSocket, IPv6, UDP/QUIC, external CLIs | `unsupported/unverified` | Not controlled by `ProviderProfile.build_client_kwargs_extras()`; not claimed as covered. |
 
-## Core fail-closed limitation (upstream blocker)
+## Provider coverage classification
 
-In Hermes core (`agent/agent_runtime_helpers.py`, `create_openai_client()`), calls to `profile.build_client_kwargs_extras()` are wrapped in `try ... except Exception` and merged via `client_kwargs.setdefault(key, value)`. As a result:
+| Provider group | API mode | Classification | Notes |
+| --- | --- | --- | --- |
+| `openai-codex`, `gemini` | `codex_responses`, `chat_completions` | `hook-covered` (plus live gateway smoke) | Covered by provider-hook unit tests, socket recorder integration tests, and live Gateway startup validation. |
+| Other registered `chat_completions` / `codex_responses` providers (`openrouter`, `deepseek`, `xai`, `alibaba`*, `fireworks`, `deepinfra`, `huggingface`, `kimi-coding`, `qwen-oauth`, `nvidia`, `nous`, `vertex`, `custom`, etc.) | `chat_completions`, `codex_responses` | `registered` / `hook-covered` | Dynamically wrapped via `providers.list_providers()` + `providers.register_provider()`. Shared `api_mode` does not constitute `live-request-verified` proof against each upstream API; any profile class that cannot be safely wrapped is skipped and treated as `unsupported/unverified`. |
+| `lmstudio` and loopback `base_url` | `chat_completions` | `bypassed` (intentional) | Local loopback endpoints are excluded from external proxying. |
+| `anthropic`, `minimax`, `minimax-cn`, `minimax-oauth`, `commandcode-anthropic`, `bedrock` | `anthropic_messages`, `bedrock_converse` | `unsupported/unverified` (provider transport) | Separate SDK paths outside `build_client_kwargs_extras()`; not claimed as covered by the provider hook. |
 
-1. An exception raised by `build_client_kwargs_extras()` (for example when rejecting a stale/direct `http_client` or unverified `fallback_providers`) is currently caught and logged by Hermes core rather than aborting client creation.
-2. A pre-populated `client_kwargs["http_client"]` from before the hook runs cannot be overridden by the plugin.
+## Plugin-level policy vs. Hermes core runtime blocker
 
-This is a core runtime boundary that cannot be patched from a catalog plugin without violating Rule 9 (*No runtime overrides of Hermes core*), and is tracked upstream in `NousResearch/hermes-agent#168736`.
+It is essential to distinguish three layers:
+
+1. **Plugin-level policy**: the plugin rejects unverified, closed, forged-attribute, or stale `http_client` objects and unverified `fallback_providers`/`fallback_model` inside `build_client_kwargs_extras()`.
+2. **Runtime enforcement**: depends on how Hermes core invokes `build_client_kwargs_extras()` and merges its return value.
+3. **Strict runtime fail-closed**: **cannot be guaranteed by the plugin alone** on current Hermes releases because `agent/agent_runtime_helpers.py` (`create_openai_client()`) wraps `profile.build_client_kwargs_extras()` in `try ... except Exception` and merges keys via `client_kwargs.setdefault(key, value)`. Consequently, a policy rejection raised by the plugin can be swallowed by core (falling back to a direct client), and a pre-populated `client_kwargs["http_client"]` cannot be replaced.
+
+### Proposed generic Hermes core fix (upstream `NousResearch/hermes-agent#168736`)
+
+- Do **not** import this plugin into Hermes core and do **not** add provider-specific workarounds.
+- Propagate explicit policy/security exceptions raised by `ProviderProfile.build_client_kwargs_extras()` instead of swallowing all `Exception` subclasses into a silent direct-client fallback.
+- Define an explicit precedence contract for `http_client` when a provider profile supplies a transport client.
+- Consult `ProviderProfile.build_client_kwargs_extras()` consistently across both `create_openai_client()` and `build_anthropic_client()`.
+- Add sync and async regression tests in Hermes core verifying exception propagation and `http_client` precedence.
 
 ## Scope
 

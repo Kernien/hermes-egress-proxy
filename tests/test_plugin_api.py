@@ -8,6 +8,9 @@ import dashboard.plugin_api as plugin_api
 
 
 class PluginApiTests(unittest.TestCase):
+    def setUp(self) -> None:
+        plugin_api._PENDING_RESTART = False
+
     def _manifest_absent(self):
         original_is_file = plugin_api.Path.is_file
         return patch.object(
@@ -70,11 +73,13 @@ class PluginApiTests(unittest.TestCase):
             }
         }
         with patch.object(plugin_api, "load_config", return_value=config), \
+                patch.object(plugin_api, "load_config_readonly", side_effect=lambda: config), \
                 patch.object(plugin_api, "save_config") as save_config:
             payload = plugin_api.select_proxy({"profile_id": "home"})
 
         self.assertEqual(payload["active_profile"], "home")
         self.assertTrue(payload["saved"])
+        self.assertFalse(payload["applied"])
         self.assertTrue(payload["restart_required"])
         saved = save_config.call_args.args[0]
         settings = saved["plugins"]["entries"]["hermes-egress-proxy"]["settings"]
@@ -93,11 +98,13 @@ class PluginApiTests(unittest.TestCase):
             }
         }
         with patch.object(plugin_api, "load_config", return_value=config), \
+                patch.object(plugin_api, "load_config_readonly", side_effect=lambda: config), \
                 patch.object(plugin_api, "save_config") as save_config:
             payload = plugin_api.disable_proxy()
 
         self.assertEqual(payload["status"], "disabled")
         self.assertTrue(payload["saved"])
+        self.assertFalse(payload["applied"])
         self.assertTrue(payload["restart_required"])
         saved = save_config.call_args.args[0]
         settings = saved["plugins"]["entries"]["hermes-egress-proxy"]["settings"]
@@ -209,10 +216,65 @@ class PluginApiTests(unittest.TestCase):
         }
         with patch.object(plugin_api, "_HELPER_MANAGER", manager), \
                 patch.object(plugin_api, "load_config", return_value=config), \
+                patch.object(plugin_api, "load_config_readonly", side_effect=lambda: config), \
                 patch.object(plugin_api, "save_config"):
             payload = plugin_api.disable_proxy()
         self.assertEqual(stopped, [True])
         self.assertEqual(payload["status"], "disabled")
+        self.assertFalse(payload["applied"])
+
+    def test_select_and_disable_fail_when_read_back_does_not_confirm_write(self) -> None:
+        stale_on_disk = {
+            "plugins": {"entries": {"hermes-egress-proxy": {"settings": {
+                "enabled": True,
+                "active_profile": "office",
+                "profiles": [
+                    {"id": "office", "name": "Office", "url": "socks5://proxy.example:1080"},
+                    {"id": "home", "name": "Home", "url": "http://127.0.0.1:8080"},
+                ],
+            }}}}
+        }
+        working_copy = {
+            "plugins": {"entries": {"hermes-egress-proxy": {"settings": {
+                "enabled": True,
+                "active_profile": "office",
+                "profiles": [
+                    {"id": "office", "name": "Office", "url": "socks5://proxy.example:1080"},
+                    {"id": "home", "name": "Home", "url": "http://127.0.0.1:8080"},
+                ],
+            }}}}
+        }
+        with patch.object(plugin_api, "load_config", return_value=working_copy), \
+                patch.object(plugin_api, "load_config_readonly", return_value=stale_on_disk), \
+                patch.object(plugin_api, "save_config"):
+            with self.assertRaisesRegex(Exception, "not persisted"):
+                plugin_api.select_proxy({"profile_id": "home"})
+        with patch.object(plugin_api, "load_config", return_value=working_copy), \
+                patch.object(plugin_api, "load_config_readonly", return_value=stale_on_disk), \
+                patch.object(plugin_api, "save_config"):
+            with self.assertRaisesRegex(Exception, "not persisted"):
+                plugin_api.disable_proxy()
+
+    def test_status_reports_applied_after_clean_restart_and_null_while_pending_restart(self) -> None:
+        config = {
+            "plugins": {"entries": {"hermes-egress-proxy": {"settings": {
+                "enabled": True,
+                "active_profile": "office",
+                "profiles": [{"id": "office", "name": "Office", "url": "socks5://proxy.example:1080"}],
+            }}}}
+        }
+        applied = plugin_api._RouteState(enabled=True, active_profile="office", url="socks5://proxy.example:1080")
+        with patch.object(plugin_api, "_APPLIED_STATE", applied), \
+                patch.object(plugin_api, "load_config_readonly", return_value=config), \
+                patch.object(plugin_api, "_probe", return_value=plugin_api._Probe("reachable", "US", 42)):
+            clean = plugin_api.status()
+            self.assertFalse(clean["restart_required"])
+            self.assertEqual(clean["applied"], {"enabled": True, "active_profile": "office"})
+
+            plugin_api._PENDING_RESTART = True
+            pending = plugin_api.status()
+            self.assertTrue(pending["restart_required"])
+            self.assertIsNone(pending["applied"])
 
 
 if __name__ == "__main__":

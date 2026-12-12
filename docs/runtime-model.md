@@ -4,9 +4,11 @@ Hermes Egress Proxy is one optional plugin with two explicit capabilities.
 
 ## Provider transport
 
-The provider capability builds proxy-bound model clients for the supported Hermes provider paths.
-It is profile-scoped and fail-closed: when proxy-only mode is enabled, an unavailable proxy does
-not cause a direct request or an unverified fallback provider.
+The provider capability builds proxy-bound `httpx` clients (`trust_env=False`) for registered
+`chat_completions` and `codex_responses` Hermes provider profiles (bypassing local loopback
+endpoints). At the plugin hook level, it rejects unverified/stale `http_client` instances and
+unverified fallback providers; strict runtime fail-closed enforcement depends on Hermes core
+propagating hook rejections (`NousResearch/hermes-agent#168736`).
 
 ## Windows helper
 
