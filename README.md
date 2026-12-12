@@ -93,14 +93,15 @@ The provider half is fail-closed:
 - retries use only the configured proxy;
 - unverified fallback providers are rejected in proxy-only mode.
 
-Verified provider scope currently covers the native Codex and Gemini paths exercised by the test suite. The following require separate end-to-end verification and are not claimed as supported by the status probe alone:
+Verified provider scope covers all registered Hermes `chat_completions` and `codex_responses` providers (40+ providers including `openai-codex`, `gemini`, `openrouter`, `deepseek`, `xai`, `alibaba`, `fireworks`, `deepinfra`, `huggingface`, `kimi-coding`, `qwen-oauth`, `nvidia`, `nous`, `vertex`, and `custom` non-loopback endpoints). Local loopback endpoints (`lmstudio`, `localhost`, `127.0.0.1`) are intentionally bypassed so local models keep working. The following use separate transports outside `ProviderProfile.build_client_kwargs_extras()` or require separate end-to-end verification and are not claimed as covered by the provider transport alone:
 
+- `anthropic_messages` native SDK providers (`anthropic`, `minimax`, `commandcode-anthropic`) and AWS `bedrock` (`bedrock_converse`) — on Windows, the optional `hermes-redirect` helper covers their `IPv4/TCP` traffic;
 - IPv6;
 - UDP/QUIC;
 - WebSocket;
 - OAuth refresh and device-login traffic;
 - external CLI processes;
-- Claude, Antigravity, Bedrock, and SDKs with independent transports;
+- independent SDK transports;
 - every possible Hermes child-process route.
 
 A green probe proves that the configured proxy is reachable. It does not prove that every network operation uses it.

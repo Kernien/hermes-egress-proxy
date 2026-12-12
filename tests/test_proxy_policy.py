@@ -131,6 +131,57 @@ class ProxyPolicyTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "HTTPS or a local tunnel"):
                 proxy_plugin._proxy_settings()
 
+    def test_wrap_provider_profile_preserves_subclass_and_skips_loopback(self) -> None:
+        class CustomOpenRouter(proxy_plugin.ProviderProfile):
+            def build_client_kwargs_extras(self, **context):
+                return {"default_headers": {"X-Test": "1"}}
+
+        original = CustomOpenRouter(
+            name="openrouter-test",
+            aliases=("or-test",),
+            api_mode="chat_completions",
+            env_vars=("OPENROUTER_API_KEY",),
+            base_url="https://openrouter.ai/api/v1",
+            auth_type="api_key",
+        )
+        wrapped = proxy_plugin.wrap_provider_profile(original)
+        self.assertIsInstance(wrapped, CustomOpenRouter)
+        self.assertIs(proxy_plugin.wrap_provider_profile(wrapped), wrapped)
+
+        with patch.object(proxy_plugin, "_proxy_settings", return_value=("socks5://127.0.0.1:1", None)):
+            remote_extras = wrapped.build_client_kwargs_extras(base_url="https://openrouter.ai/api/v1")
+            local_extras = wrapped.build_client_kwargs_extras(base_url="http://127.0.0.1:1234/v1")
+            localhost_extras = wrapped.build_client_kwargs_extras(base_url="http://localhost:11434/v1")
+        try:
+            self.assertEqual(remote_extras["default_headers"], {"X-Test": "1"})
+            self.assertIn("http_client", remote_extras)
+            self.assertFalse(remote_extras["http_client"]._trust_env)
+            self.assertNotIn("http_client", local_extras)
+            self.assertNotIn("http_client", localhost_extras)
+        finally:
+            remote_extras["http_client"].close()
+
+    def test_register_supported_providers_wraps_openai_modes_and_skips_excluded(self) -> None:
+        sample = [
+            proxy_plugin.ProviderProfile(name="openrouter", api_mode="chat_completions", base_url="https://openrouter.ai/api/v1"),
+            proxy_plugin.ProviderProfile(name="xai", api_mode="codex_responses", base_url="https://api.x.ai/v1"),
+            proxy_plugin.ProviderProfile(name="lmstudio", api_mode="chat_completions", base_url="http://127.0.0.1:1234/v1"),
+            proxy_plugin.ProviderProfile(name="anthropic", api_mode="anthropic_messages", base_url="https://api.anthropic.com"),
+            proxy_plugin.ProviderProfile(name="bedrock", api_mode="bedrock_converse", base_url=""),
+        ]
+        registered: list[proxy_plugin.ProviderProfile] = []
+        with patch.object(proxy_plugin, "list_providers", return_value=sample), \
+                patch.object(proxy_plugin, "register_provider", side_effect=registered.append):
+            proxy_plugin._register_supported_providers()
+        names = [p.name for p in registered]
+        self.assertIn("openrouter", names)
+        self.assertIn("xai", names)
+        self.assertIn("openai-codex", names)
+        self.assertIn("gemini", names)
+        self.assertNotIn("lmstudio", names)
+        self.assertNotIn("anthropic", names)
+        self.assertNotIn("bedrock", names)
+
 
 if __name__ == "__main__":
     unittest.main()

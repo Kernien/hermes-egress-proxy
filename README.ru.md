@@ -8,7 +8,7 @@
 
 ## Что входит в плагин
 
-- **Транспорт провайдера** — отдельный HTTP-клиент с привязкой к прокси для поддерживаемых путей моделей (`openai-codex`, `gemini`).
+- **Транспорт провайдера** — отдельный HTTP-клиент с привязкой к прокси для всех зарегистрированных провайдеров Hermes с режимами `chat_completions` и `codex_responses` (40+ провайдеров: `openai-codex`, `gemini`, `openrouter`, `deepseek`, `xai`, `alibaba`, `fireworks`, `deepinfra`, `huggingface`, `kimi-coding`, `qwen-oauth`, `nvidia`, `nous`, `vertex`, `custom` и др.; локальный `lmstudio` и loopback-адреса автоматически исключаются).
 - **Интерфейс в Desktop** — индикатор в статус-баре, поповер с переключением профилей, кнопкой **Отключить прокси** (`Disable proxy`), проверкой доступности, страны выхода и задержки, а также страница управления профилями (`/hermes-egress-proxy-settings`).
 - **Опциональный Windows-помощник (`hermes-redirect`)** — отдельно включаемый helper с подтверждением UAC для дерева процессов Hermes.
 
@@ -86,8 +86,9 @@ plugins:
 - сбой прокси не отключает плагин и не стирает сохранённые профили;
 - непроверенные `fallback_providers` / `fallback_model` отклоняются при активном прокси.
 
-Подтверждённая тестами область включает нативные пути `openai-codex` и `gemini`. Без отдельных сквозных тестов **не заявляется** покрытие для:
+Подтверждённая область провайдерного транспорта охватывает все зарегистрированные провайдеры Hermes в режимах `chat_completions` и `codex_responses` (кроме локального `lmstudio` и loopback `base_url`). Без отдельных сквозных тестов **не заявляется** покрытие провайдерным транспортом для:
 
+- провайдеров с отдельным SDK вне `ProviderProfile.build_client_kwargs_extras()`: `anthropic_messages` (`anthropic`, `minimax`, `commandcode-anthropic`) и AWS `bedrock` (`bedrock_converse`) — на Windows их `IPv4/TCP`-трафик может перенаправлять опциональный `hermes-redirect` helper;
 - IPv6;
 - UDP/QUIC;
 - WebSocket;
