@@ -105,6 +105,32 @@ class ProxyPolicyTests(unittest.TestCase):
             self.assertEqual(proxy_plugin._proxy_settings(), (url_a, ("user-a", "pass-a")))
             self.assertEqual(proxy_plugin._proxy_settings(), (url_b, ("user-b", "pass-b")))
 
+    def test_disabled_plugin_skips_proxy_and_fallback_rejection(self) -> None:
+        config = {
+            "fallback_model": "other",
+            "plugins": {
+                "entries": {
+                    "hermes-egress-proxy": {
+                        "settings": {
+                            "enabled": False,
+                            "active_profile": "office",
+                            "profiles": [{"id": "office", "name": "Office", "url": "socks5://proxy.invalid:1080"}],
+                        }
+                    }
+                }
+            },
+        }
+        with patch("hermes_cli.config.load_config_readonly", return_value=config):
+            self.assertEqual(proxy_plugin._proxy_settings(), ("", None))
+
+    def test_plaintext_http_credentials_require_loopback(self) -> None:
+        url = "http://remote-proxy.invalid:8080"
+        secret = json.dumps({"url": url, "username": "user", "password": "secret"})
+        with patch("hermes_cli.config.load_config_readonly", return_value={"model_proxy": {"url": url}}), \
+                patch("agent.secret_scope.get_secret_str", return_value=secret):
+            with self.assertRaisesRegex(ValueError, "HTTPS or a local tunnel"):
+                proxy_plugin._proxy_settings()
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -94,5 +94,14 @@ def select_profile(config: dict[str, Any], profile_id: str) -> str:
     return profile_id
 
 
+def remove_profile(config: dict[str, Any], profile_id: str) -> tuple[list[ProxyProfile], str | None]:
+    profiles, active_id = read_profiles(config)
+    remaining = [item for item in profiles if item.id != profile_id]
+    if len(remaining) == len(profiles):
+        raise ValueError("unknown proxy profile")
+    next_active = None if active_id == profile_id else active_id
+    return remaining, next_active
+
+
 def serialize_profiles(profiles: list[ProxyProfile]) -> list[dict[str, str]]:
     return [{"id": item.id, "name": item.name, "url": item.url} for item in profiles]

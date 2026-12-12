@@ -26,22 +26,23 @@ The release candidate must pass all four checks from a fresh copy of the source 
 ## Helper release
 
 - [x] Create the public GitHub repository: https://github.com/Kernien/hermes-egress-proxy
-- [ ] Configure the real repository owner and release URL.
-- [ ] Build `hermes-redirect.exe` from source.
-- [ ] Download the pinned WinDivert runtime and verify archive, DLL, SYS hashes, and driver signature.
-- [ ] Sign the helper executable, or deliberately omit `signer_subject` and document that decision.
-- [ ] Push a `v*` tag and confirm the workflow publishes the ZIP, checksum, and `release-manifest.json`.
-- [ ] Run `scripts/sync_release_manifest.py` with the generated manifest.
-- [ ] Re-run validation and the isolated `Download → Verify → Install → Enable` E2E.
+- [x] Configure the real repository owner and release URL.
+- [x] Build `hermes-redirect.exe` from source (in GitHub Actions release workflow).
+- [x] Download the pinned WinDivert runtime and verify archive, DLL, and SYS hashes.
+- [x] Deliberately omit `signer_subject` until an Authenticode certificate is configured and document that decision in `README.md` / `README.ru.md`.
+- [x] Keep `version` in `plugin.yaml` aligned with the release tag.
+- [x] Push a `v*` tag and confirm the workflow publishes the ZIP, checksum, and `release-manifest.json`.
+- [x] Run `scripts/sync_release_manifest.py` with the generated manifest.
+- [x] Re-run validation and the isolated `Download → Verify → Install` E2E.
 
 ## Catalog and Desktop
 
 - [ ] Submit the repository at a pinned commit for Hermes catalog admission.
-- [ ] Install through `hermes plugins install hermes-egress-proxy` in a clean Hermes profile.
-- [ ] Verify Settings exposes profiles and the protected credentials field.
-- [ ] Verify the status popover shows provider and helper states independently.
-- [ ] Verify UAC occurs only after artifact verification and explicit Enable.
-- [ ] Verify the UI states the actual boundary: Hermes process tree, IPv4/TCP.
+- [x] Install through `hermes plugins install Kernien/hermes-egress-proxy --enable` in a clean Hermes profile.
+- [x] Verify Settings exposes profiles and the protected credentials field.
+- [x] Verify the status popover shows provider and helper states independently.
+- [x] Verify UAC occurs only after artifact verification and explicit Enable.
+- [x] Verify the UI states the actual boundary: Hermes process tree, IPv4/TCP.
 
 ## Evidence boundary
 

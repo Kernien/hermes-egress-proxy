@@ -1,6 +1,6 @@
 import unittest
 
-from proxy_profiles import add_profile, read_profiles, serialize_profiles
+from proxy_profiles import add_profile, read_profiles, remove_profile, serialize_profiles
 
 
 class ProxyProfileTests(unittest.TestCase):
@@ -52,3 +52,26 @@ class ProxyProfileTests(unittest.TestCase):
         })
         self.assertEqual([profile.id for profile in profiles], ["office"])
         self.assertIsNone(active)
+
+    def test_remove_profile_clears_active_when_deleting_active(self) -> None:
+        config = {
+            "plugins": {
+                "entries": {
+                    "hermes-egress-proxy": {
+                        "settings": {
+                            "enabled": True,
+                            "active_profile": "office",
+                            "profiles": [
+                                {"id": "office", "name": "Office", "url": "socks5://proxy.example:1080"},
+                                {"id": "home", "name": "Home", "url": "http://127.0.0.1:8080"},
+                            ],
+                        }
+                    }
+                }
+            }
+        }
+        remaining, active = remove_profile(config, "office")
+        self.assertEqual([p.id for p in remaining], ["home"])
+        self.assertIsNone(active)
+        with self.assertRaisesRegex(ValueError, "unknown"):
+            remove_profile(config, "missing")

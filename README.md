@@ -1,6 +1,8 @@
 # Hermes Egress Proxy
 
-An optional Hermes plugin that routes supported model traffic through a profile-scoped HTTP or SOCKS5 proxy and adds a Desktop status indicator.
+**English** | [Русский](README.ru.md)
+
+An optional Hermes plugin that routes supported model traffic through a profile-scoped HTTP or SOCKS5 proxy and adds a Desktop status indicator (with English and Russian UI).
 
 The package does not replace `Hermes.exe`, patch Hermes core, or change the Windows system proxy.
 
@@ -14,28 +16,41 @@ The helper currently covers **IPv4/TCP**. It is not a VPN and does not claim uni
 
 ## Installation
 
+Install directly from GitHub:
+
+```bash
+hermes plugins install Kernien/hermes-egress-proxy --enable
+```
+
 After catalog admission:
 
 ```bash
 hermes plugins install hermes-egress-proxy
 ```
 
-Until then, install from a pinned repository commit as a custom plugin source.
-
-Installation is inert by default. Enable the provider transport and Desktop half explicitly in Hermes plugin capabilities. The Windows helper is an additional explicit action and requires Administrator/UAC approval.
+Installation is inert by default unless `--enable` is passed. The Windows helper is an additional explicit action and requires Administrator/UAC approval.
 
 ## Configuration
 
-Open **Settings → Plugins → Hermes Egress Proxy → Agent settings** to manage named proxy profiles.
-The Desktop status popover links directly to this page. Profile changes are written by Hermes' official
-plugin settings surface and take effect on the next controlled transport/gateway activation.
+Open **Manage proxies** from the Desktop status popover (`/hermes-egress-proxy-settings`) or **Settings → Plugins → Hermes Egress Proxy → Agent settings** to manage named proxy profiles.
+Profile changes (add, select, disable, delete) are persisted to `config.yaml` without touching protected credentials and require a controlled Gateway restart to take effect.
 
-Store only the credential-free proxy address in the active profile configuration:
+Store only credential-free proxy addresses in `config.yaml`:
 
 ```yaml
-model_proxy:
-  url: socks5://proxy-host:11743
+plugins:
+  entries:
+    hermes-egress-proxy:
+      settings:
+        enabled: true
+        active_profile: default
+        profiles:
+          - id: default
+            name: Default
+            url: socks5://proxy-host:11743
 ```
+
+Legacy single-proxy configuration (`model_proxy.url`) is also supported when no plugin profiles are configured.
 
 The settings page provides a masked `credentials` field backed by the protected
 `MODEL_PROXY_CREDENTIALS` secret. For one proxy it accepts:
@@ -64,7 +79,8 @@ Never put credentials in `config.yaml`, a proxy URL, command-line arguments, sta
 The **Download helper** action is enabled only when the plugin contains a pinned release manifest.
 The manifest binds the archive URL, archive SHA-256, helper executable SHA-256, and optional
 Authenticode signer. Without that manifest the helper card remains unavailable; the plugin never
-downloads an unknown binary.
+downloads an unknown binary. Current releases intentionally omit `signer_subject` and rely on
+pinned archive and executable SHA-256 verification until an Authenticode code-signing certificate is configured.
 
 The helper does not start from a read-only status request. If the proxy disappears, the helper remains enabled; model operations fail closed and the status becomes `degraded` or `error` until the user explicitly restarts or disables it.
 

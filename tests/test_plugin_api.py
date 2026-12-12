@@ -124,6 +124,55 @@ class PluginApiTests(unittest.TestCase):
         self.assertEqual(payload["status"], "disabled")
         probe.assert_called_once_with("")
 
+    def test_outdated_helper_binary_reports_unavailable_update_required(self) -> None:
+        manager = SimpleNamespace(snapshot=lambda: SimpleNamespace(
+            status="inactive", message="inactive", pid=None,
+        ))
+        with patch.object(plugin_api, "_HELPER_MANAGER", manager), \
+                patch.object(plugin_api.sys, "platform", "win32"), \
+                patch.object(plugin_api.Path, "is_file", return_value=True), \
+                patch.object(plugin_api, "verify_artifact", side_effect=ValueError("checksum mismatch")):
+            payload = plugin_api.helper_status()
+        self.assertEqual(payload["status"], "unavailable")
+        self.assertIn("update", payload["reason"])
+
+    def test_create_proxy_persists_profile_without_credentials(self) -> None:
+        config = {"plugins": {"entries": {"hermes-egress-proxy": {"settings": {"enabled": True, "profiles": []}}}}}
+        with patch.object(plugin_api, "load_config", return_value=config), \
+                patch.object(plugin_api, "save_config") as save_config:
+            payload = plugin_api.create_proxy({"name": "Office", "url": "socks5://proxy.example:1080"})
+        self.assertEqual(payload["active_profile"], "office")
+        self.assertTrue(payload["restart_required"])
+        saved = save_config.call_args.args[0]["plugins"]["entries"]["hermes-egress-proxy"]["settings"]
+        self.assertEqual(saved["profiles"], [{"id": "office", "name": "Office", "url": "socks5://proxy.example:1080"}])
+        self.assertNotIn("credentials", saved)
+
+    def test_delete_proxy_removes_profile_and_disables_if_active(self) -> None:
+        config = {
+            "plugins": {
+                "entries": {
+                    "hermes-egress-proxy": {
+                        "settings": {
+                            "enabled": True,
+                            "active_profile": "office",
+                            "profiles": [
+                                {"id": "office", "name": "Office", "url": "socks5://proxy.example:1080"},
+                                {"id": "home", "name": "Home", "url": "http://127.0.0.1:8080"},
+                            ],
+                        }
+                    }
+                }
+            }
+        }
+        with patch.object(plugin_api, "load_config", return_value=config), \
+                patch.object(plugin_api, "save_config") as save_config:
+            payload = plugin_api.delete_proxy("office")
+        self.assertIsNone(payload["active_profile"])
+        self.assertEqual([p["id"] for p in payload["profiles"]], ["home"])
+        saved = save_config.call_args.args[0]["plugins"]["entries"]["hermes-egress-proxy"]["settings"]
+        self.assertFalse(saved["enabled"])
+        self.assertEqual(saved["active_profile"], "")
+
 
 if __name__ == "__main__":
     unittest.main()

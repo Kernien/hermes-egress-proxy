@@ -39,7 +39,9 @@ def _load_local_module(module_name: str, filename: str):
 _profile_module = _load_local_module("hermes_egress_proxy_profiles", "../proxy_profiles.py")
 read_profiles = _profile_module.read_profiles
 serialize_profiles = _profile_module.serialize_profiles
+add_profile = _profile_module.add_profile
 select_profile = _profile_module.select_profile
+remove_profile = _profile_module.remove_profile
 _helper_module = _load_local_module("hermes_egress_proxy_helper", "helper_manager.py")
 HelperConfig = _helper_module.HelperConfig
 HelperLaunchError = _helper_module.HelperLaunchError
@@ -66,8 +68,24 @@ class _HelperStatus:
     coverage: str = "ipv4-tcp"
 
 
+def _is_explicitly_disabled(config: dict[str, object]) -> bool:
+    plugins = config.get("plugins")
+    if not isinstance(plugins, dict):
+        return False
+    entries = plugins.get("entries")
+    if not isinstance(entries, dict):
+        return False
+    entry = entries.get("hermes-egress-proxy")
+    if not isinstance(entry, dict):
+        return False
+    settings = entry.get("settings")
+    return isinstance(settings, dict) and settings.get("enabled") is False
+
+
 def _configured_url() -> str:
     config = load_config_readonly()
+    if _is_explicitly_disabled(config):
+        return ""
     if config.get("fallback_providers") or config.get("fallback_model"):
         raise ValueError("Proxy-only mode does not permit unverified fallback providers")
     profiles, active_id = read_profiles(config)
@@ -148,10 +166,22 @@ def _helper_status() -> _HelperStatus:
         return _HelperStatus(snapshot.status, snapshot.message)
     if sys.platform != "win32":
         return _HelperStatus("unavailable", "Windows-only component")
-    root = Path(__file__).resolve().parents[1] / "redirect-helper" / "dist"
+    helper_root = Path(__file__).resolve().parents[1] / "redirect-helper"
+    root = helper_root / "dist"
     required = (root / "hermes-redirect.exe", root / "WinDivert.dll", root / "WinDivert64.sys")
     if not all(path.is_file() for path in required):
         return _HelperStatus("unavailable", "helper binary or WinDivert runtime is not installed")
+    manifest_path = helper_root / "release-manifest.json"
+    if manifest_path.is_file():
+        try:
+            artifact = HelperArtifact.from_manifest(json.loads(manifest_path.read_text(encoding="utf-8")))
+            if artifact.executable_sha256:
+                verify_artifact(
+                    required[0],
+                    HelperArtifact(artifact.version, required[0].name, artifact.executable_sha256, artifact.download_url),
+                )
+        except (OSError, ValueError, json.JSONDecodeError):
+            return _HelperStatus("unavailable", "helper update required")
     return _HelperStatus("inactive", "helper is installed but not started")
 
 
@@ -169,11 +199,82 @@ def status() -> dict[str, object]:
     return payload
 
 
+_SETTINGS_PRESERVE_KEYS = {
+    ("plugins", "entries", "hermes-egress-proxy", "settings", "enabled"),
+    ("plugins", "entries", "hermes-egress-proxy", "settings", "active_profile"),
+    ("plugins", "entries", "hermes-egress-proxy", "settings", "profiles"),
+}
+
+
+def _plugin_settings(config: dict[str, object]) -> dict[str, object]:
+    plugins = config.setdefault("plugins", {})
+    if not isinstance(plugins, dict):
+        raise HTTPException(status_code=400, detail="plugin settings are invalid")
+    entries = plugins.setdefault("entries", {})
+    if not isinstance(entries, dict):
+        raise HTTPException(status_code=400, detail="plugin settings are invalid")
+    entry = entries.setdefault("hermes-egress-proxy", {})
+    if not isinstance(entry, dict):
+        raise HTTPException(status_code=400, detail="plugin settings are invalid")
+    settings = entry.setdefault("settings", {})
+    if not isinstance(settings, dict):
+        raise HTTPException(status_code=400, detail="plugin settings are invalid")
+    return settings
+
+
 @router.get("/proxies")
 def proxies() -> dict[str, object]:
     config = load_config_readonly()
     profiles, active_id = read_profiles(config)
     return {"profiles": serialize_profiles(profiles), "active_profile": active_id}
+
+
+@router.post("/proxies")
+def create_proxy(payload: dict[str, object]) -> dict[str, object]:
+    """Add a named credential-free proxy profile without touching protected credentials."""
+    name = payload.get("name")
+    url = payload.get("url")
+    if not isinstance(name, str) or not isinstance(url, str):
+        raise HTTPException(status_code=400, detail="name and url are required")
+    config = load_config()
+    try:
+        profiles, active_id = add_profile(config, name, url)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from None
+    settings = _plugin_settings(config)
+    serialized = serialize_profiles(profiles)
+    was_disabled = settings.get("enabled") is False
+    settings["profiles"] = serialized
+    if was_disabled:
+        settings["active_profile"] = ""
+        settings["enabled"] = False
+        returned_active = None
+    else:
+        settings["active_profile"] = active_id
+        settings["enabled"] = True
+        returned_active = active_id
+    save_config(config, merge_existing=True, preserve_keys=_SETTINGS_PRESERVE_KEYS)
+    return {"profiles": serialized, "active_profile": returned_active, "restart_required": not was_disabled}
+
+
+@router.delete("/proxies/{profile_id}")
+def delete_proxy(profile_id: str) -> dict[str, object]:
+    """Delete a saved proxy profile without modifying protected credentials."""
+    config = load_config()
+    try:
+        profiles, next_active = remove_profile(config, profile_id)
+    except ValueError:
+        raise HTTPException(status_code=404, detail="unknown proxy profile") from None
+    settings = _plugin_settings(config)
+    serialized = serialize_profiles(profiles)
+    settings["profiles"] = serialized
+    if next_active is None:
+        settings["active_profile"] = ""
+        settings["enabled"] = False
+    else:
+        settings["active_profile"] = next_active
+    save_config(config, merge_existing=True, preserve_keys=_SETTINGS_PRESERVE_KEYS)
+    return {"profiles": serialized, "active_profile": next_active, "restart_required": True}
 
 
 @router.post("/proxies/select")
@@ -188,26 +289,12 @@ def select_proxy(payload: dict[str, object]) -> dict[str, object]:
     except ValueError:
         raise HTTPException(status_code=400, detail="unknown proxy profile") from None
 
-    plugins = config.setdefault("plugins", {})
-    if not isinstance(plugins, dict):
-        raise HTTPException(status_code=400, detail="plugin settings are invalid")
-    entries = plugins.setdefault("entries", {})
-    if not isinstance(entries, dict):
-        raise HTTPException(status_code=400, detail="plugin settings are invalid")
-    entry = entries.setdefault("hermes-egress-proxy", {})
-    if not isinstance(entry, dict):
-        raise HTTPException(status_code=400, detail="plugin settings are invalid")
-    settings = entry.setdefault("settings", {})
-    if not isinstance(settings, dict):
-        raise HTTPException(status_code=400, detail="plugin settings are invalid")
+    settings = _plugin_settings(config)
     profiles, _ = read_profiles(config)
     settings["profiles"] = serialize_profiles(profiles)
     settings["active_profile"] = selected
     settings["enabled"] = True
-    save_config(config, merge_existing=True, preserve_keys={
-        ("plugins", "entries", "hermes-egress-proxy", "settings", "enabled"),
-        ("plugins", "entries", "hermes-egress-proxy", "settings", "active_profile"),
-    })
+    save_config(config, merge_existing=True, preserve_keys=_SETTINGS_PRESERVE_KEYS)
     return {"active_profile": selected, "restart_required": True}
 
 
@@ -215,26 +302,12 @@ def select_proxy(payload: dict[str, object]) -> dict[str, object]:
 def disable_proxy() -> dict[str, object]:
     """Disable proxy routing while preserving the saved profiles and secrets."""
     config = load_config()
-    plugins = config.setdefault("plugins", {})
-    if not isinstance(plugins, dict):
-        raise HTTPException(status_code=400, detail="plugin settings are invalid")
-    entries = plugins.setdefault("entries", {})
-    if not isinstance(entries, dict):
-        raise HTTPException(status_code=400, detail="plugin settings are invalid")
-    entry = entries.setdefault("hermes-egress-proxy", {})
-    if not isinstance(entry, dict):
-        raise HTTPException(status_code=400, detail="plugin settings are invalid")
-    settings = entry.setdefault("settings", {})
-    if not isinstance(settings, dict):
-        raise HTTPException(status_code=400, detail="plugin settings are invalid")
+    settings = _plugin_settings(config)
     profiles, _ = read_profiles(config)
     settings["profiles"] = serialize_profiles(profiles)
     settings["active_profile"] = ""
     settings["enabled"] = False
-    save_config(config, merge_existing=True, preserve_keys={
-        ("plugins", "entries", "hermes-egress-proxy", "settings", "enabled"),
-        ("plugins", "entries", "hermes-egress-proxy", "settings", "active_profile"),
-    })
+    save_config(config, merge_existing=True, preserve_keys=_SETTINGS_PRESERVE_KEYS)
     return {"status": "disabled", "restart_required": True}
 
 

@@ -1,5 +1,5 @@
 name: hermes-egress-proxy
-version: 0.1.0
+version: 0.1.5
 description: Route supported Hermes model traffic through a profile-scoped HTTP or SOCKS5 proxy, with an optional Windows IPv4/TCP process helper and Desktop status.
 kind: model-provider
 requires_hermes: ">=0.23.6"
@@ -8,6 +8,7 @@ api_version: 1
 license: MIT
 tags: [proxy, model-provider, windows]
 config_schema:
+  enabled: {type: bool, default: true, description: "Enable or disable proxy routing while preserving saved profiles"}
   active_profile: {type: str, default: "", description: "Named proxy profile used by Hermes"}
   profiles: {type: list, default: [], description: "Named HTTP or SOCKS5 proxy profiles"}
   credentials: {type: secret, env: MODEL_PROXY_CREDENTIALS, description: "Proxy credentials JSON; stored in Hermes protected secrets"}
