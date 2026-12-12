@@ -73,7 +73,9 @@ class PluginApiTests(unittest.TestCase):
                 patch.object(plugin_api, "save_config") as save_config:
             payload = plugin_api.select_proxy({"profile_id": "home"})
 
-        self.assertEqual(payload, {"active_profile": "home", "restart_required": True})
+        self.assertEqual(payload["active_profile"], "home")
+        self.assertTrue(payload["saved"])
+        self.assertTrue(payload["restart_required"])
         saved = save_config.call_args.args[0]
         settings = saved["plugins"]["entries"]["hermes-egress-proxy"]["settings"]
         self.assertEqual(settings["active_profile"], "home")
@@ -94,7 +96,9 @@ class PluginApiTests(unittest.TestCase):
                 patch.object(plugin_api, "save_config") as save_config:
             payload = plugin_api.disable_proxy()
 
-        self.assertEqual(payload, {"status": "disabled", "restart_required": True})
+        self.assertEqual(payload["status"], "disabled")
+        self.assertTrue(payload["saved"])
+        self.assertTrue(payload["restart_required"])
         saved = save_config.call_args.args[0]
         settings = saved["plugins"]["entries"]["hermes-egress-proxy"]["settings"]
         self.assertEqual(settings["active_profile"], "")
@@ -172,6 +176,43 @@ class PluginApiTests(unittest.TestCase):
         saved = save_config.call_args.args[0]["plugins"]["entries"]["hermes-egress-proxy"]["settings"]
         self.assertFalse(saved["enabled"])
         self.assertEqual(saved["active_profile"], "")
+
+    def test_status_reports_saved_vs_applied_restart_required(self) -> None:
+        config = {
+            "plugins": {"entries": {"hermes-egress-proxy": {"settings": {
+                "enabled": False,
+                "active_profile": "",
+                "profiles": [{"id": "office", "name": "Office", "url": "socks5://proxy.example:1080"}],
+            }}}}
+        }
+        applied = plugin_api._RouteState(enabled=True, active_profile="office", url="socks5://proxy.example:1080")
+        with patch.object(plugin_api, "_APPLIED_STATE", applied), \
+                patch.object(plugin_api, "load_config_readonly", return_value=config):
+            payload = plugin_api.status()
+        self.assertEqual(payload["status"], "disabled")
+        self.assertEqual(payload["saved"], {"enabled": False, "active_profile": None})
+        self.assertEqual(payload["applied"], {"enabled": True, "active_profile": "office"})
+        self.assertTrue(payload["restart_required"])
+
+    def test_disable_proxy_stops_active_helper_on_backend(self) -> None:
+        stopped = []
+        manager = SimpleNamespace(
+            snapshot=lambda: SimpleNamespace(status="active", message="running", pid=999),
+            stop=lambda: stopped.append(True) or SimpleNamespace(status="inactive", message="stopped", pid=None),
+        )
+        config = {
+            "plugins": {"entries": {"hermes-egress-proxy": {"settings": {
+                "enabled": True,
+                "active_profile": "office",
+                "profiles": [{"id": "office", "name": "Office", "url": "socks5://proxy.example:1080"}],
+            }}}}
+        }
+        with patch.object(plugin_api, "_HELPER_MANAGER", manager), \
+                patch.object(plugin_api, "load_config", return_value=config), \
+                patch.object(plugin_api, "save_config"):
+            payload = plugin_api.disable_proxy()
+        self.assertEqual(stopped, [True])
+        self.assertEqual(payload["status"], "disabled")
 
 
 if __name__ == "__main__":

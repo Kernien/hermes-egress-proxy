@@ -182,6 +182,85 @@ class ProxyPolicyTests(unittest.TestCase):
         self.assertNotIn("anthropic", names)
         self.assertNotIn("bedrock", names)
 
+    def test_direct_caller_http_client_is_rejected_when_proxy_enabled(self) -> None:
+        direct_client = proxy_plugin.httpx.Client()
+        try:
+            class DirectClientProvider(proxy_plugin.ProviderProfile):
+                def build_client_kwargs_extras(self, **context):
+                    return {"http_client": direct_client}
+
+            wrapped = proxy_plugin.wrap_provider_profile(
+                DirectClientProvider(name="direct-test", api_mode="chat_completions", base_url="https://api.example.com/v1")
+            )
+            config = {
+                "plugins": {"entries": {"hermes-egress-proxy": {"settings": {
+                    "enabled": True,
+                    "active_profile": "office",
+                    "profiles": [{"id": "office", "name": "Office", "url": "socks5://127.0.0.1:1080"}],
+                }}}}
+            }
+            with patch("hermes_cli.config.load_config_readonly", return_value=config), \
+                    patch("agent.secret_scope.get_secret_str", return_value=""):
+                with self.assertRaisesRegex(ValueError, "unverified or stale http_client"):
+                    wrapped.build_client_kwargs_extras(base_url="https://api.example.com/v1")
+        finally:
+            direct_client.close()
+
+    def test_plugin_bound_client_accepted_and_stale_profile_or_url_rejected(self) -> None:
+        bound_office = proxy_plugin.build_proxy_http_client("socks5://127.0.0.1:1080", None, profile_id="office")
+        bound_async = proxy_plugin.build_proxy_http_client("socks5://127.0.0.1:1080", None, profile_id="office", is_async=True)
+        try:
+            self.assertTrue(proxy_plugin.is_bound_proxy_client(bound_office, profile_id="office", proxy_url="socks5://127.0.0.1:1080"))
+            self.assertTrue(proxy_plugin.is_bound_proxy_client(bound_async, profile_id="office", proxy_url="socks5://127.0.0.1:1080"))
+            self.assertFalse(proxy_plugin.is_bound_proxy_client(bound_office, profile_id="home", proxy_url="socks5://127.0.0.1:1080"))
+            self.assertFalse(proxy_plugin.is_bound_proxy_client(bound_office, profile_id="office", proxy_url="socks5://127.0.0.1:1081"))
+
+            class ReuseProvider(proxy_plugin.ProviderProfile):
+                def build_client_kwargs_extras(self, **context):
+                    return {"http_client": bound_office}
+
+            wrapped = proxy_plugin.wrap_provider_profile(
+                ReuseProvider(name="reuse-test", api_mode="chat_completions", base_url="https://api.example.com/v1")
+            )
+            office_cfg = {
+                "plugins": {"entries": {"hermes-egress-proxy": {"settings": {
+                    "enabled": True,
+                    "active_profile": "office",
+                    "profiles": [
+                        {"id": "office", "name": "Office", "url": "socks5://127.0.0.1:1080"},
+                        {"id": "home", "name": "Home", "url": "socks5://127.0.0.1:1081"},
+                    ],
+                }}}}
+            }
+            home_cfg = {
+                "plugins": {"entries": {"hermes-egress-proxy": {"settings": {
+                    "enabled": True,
+                    "active_profile": "home",
+                    "profiles": [
+                        {"id": "office", "name": "Office", "url": "socks5://127.0.0.1:1080"},
+                        {"id": "home", "name": "Home", "url": "socks5://127.0.0.1:1081"},
+                    ],
+                }}}}
+            }
+            with patch("hermes_cli.config.load_config_readonly", return_value=office_cfg), \
+                    patch("agent.secret_scope.get_secret_str", return_value=""):
+                extras = wrapped.build_client_kwargs_extras(base_url="https://api.example.com/v1")
+                self.assertIs(extras["http_client"], bound_office)
+            with patch("hermes_cli.config.load_config_readonly", return_value=home_cfg), \
+                    patch("agent.secret_scope.get_secret_str", return_value=""):
+                with self.assertRaisesRegex(ValueError, "unverified or stale http_client"):
+                    wrapped.build_client_kwargs_extras(base_url="https://api.example.com/v1")
+        finally:
+            bound_office.close()
+            import asyncio
+            asyncio.run(bound_async.aclose())
+
+    def test_proxy_construction_failure_raises_safe_error_without_secret_leak(self) -> None:
+        with patch.object(proxy_plugin.httpx, "Client", side_effect=RuntimeError("boom super-secret-pass")):
+            with self.assertRaises(ValueError) as ctx:
+                proxy_plugin.build_proxy_http_client("socks5://127.0.0.1:1080", ("user", "super-secret-pass"), profile_id="office")
+        self.assertNotIn("super-secret-pass", str(ctx.exception))
+
 
 if __name__ == "__main__":
     unittest.main()

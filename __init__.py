@@ -17,6 +17,8 @@ _PROXY_SECRET = "MODEL_PROXY_CREDENTIALS"
 _SUPPORTED_API_MODES = frozenset({"chat_completions", "codex_responses"})
 _EXCLUDED_PROVIDERS = frozenset({"lmstudio"})
 _WRAPPED_CLASSES: dict[type, type] = {}
+_BINDING_ATTR = "_hermes_egress_proxy_binding"
+_LAST_ACTIVE_PROFILE_ID: str | None = None
 
 
 def _load_local_module(module_name: str, filename: str):
@@ -51,6 +53,25 @@ def _is_loopback_url(url: str) -> bool:
     return bool(host) and _is_loopback_host(host)
 
 
+def _normalize_proxy_url(url: str) -> str:
+    parsed = urlsplit(url.strip())
+    if (
+        parsed.scheme not in {"http", "https", "socks5"}
+        or not parsed.hostname
+        or parsed.port in {None, 0}
+        or parsed.path not in {"", "/"}
+        or parsed.query
+        or parsed.fragment
+        or parsed.username is not None
+        or parsed.password is not None
+    ):
+        raise ValueError("model_proxy.url must be a credential-free HTTP(S) or SOCKS5 address")
+    host = parsed.hostname.lower()
+    if ":" in host and not host.startswith("["):
+        host = f"[{host}]"
+    return f"{parsed.scheme.lower()}://{host}:{parsed.port}"
+
+
 def _is_explicitly_disabled(config: dict[str, Any]) -> bool:
     plugins = config.get("plugins")
     if not isinstance(plugins, dict):
@@ -65,40 +86,30 @@ def _is_explicitly_disabled(config: dict[str, Any]) -> bool:
     return isinstance(settings, dict) and settings.get("enabled") is False
 
 
-def _proxy_settings() -> tuple[str, tuple[str, str] | None]:
+def _active_proxy_binding() -> tuple[str | None, str, tuple[str, str] | None]:
     from hermes_cli.config import load_config_readonly
     from agent.secret_scope import get_secret_str
 
     config = load_config_readonly()
     if _is_explicitly_disabled(config):
-        return "", None
+        return None, "", None
     if config.get("fallback_providers") or config.get("fallback_model"):
         raise ValueError("Proxy-only mode does not permit unverified fallback providers")
     profiles, active_id = read_profiles(config)
     url = next((profile.url for profile in profiles if profile.id == active_id), "")
     if not url:
-        return "", None
-    parsed = urlsplit(url)
-    if (
-        parsed.scheme not in {"http", "https", "socks5"}
-        or not parsed.hostname
-        or parsed.port == 0
-        or parsed.path not in {"", "/"}
-        or parsed.query
-        or parsed.fragment
-        or parsed.username is not None
-        or parsed.password is not None
-    ):
-        raise ValueError("model_proxy.url must be a credential-free HTTP(S) or SOCKS5 address")
+        return None, "", None
+    normalized = _normalize_proxy_url(url)
+    parsed = urlsplit(normalized)
     raw = get_secret_str(_PROXY_SECRET)
     if not raw:
-        return url, None
+        return active_id, url, None
     try:
         data = json.loads(raw)
         if isinstance(data, dict) and isinstance(data.get("profiles"), dict):
             data = next((item for item in data["profiles"].values() if isinstance(item, dict) and item.get("url") == url), None)
         if not isinstance(data, dict) or data.get("url") != url:
-            return url, None
+            return active_id, url, None
         username, password = data.get("username"), data.get("password")
         if not isinstance(username, str) or not username or ":" in username:
             raise ValueError
@@ -106,9 +117,54 @@ def _proxy_settings() -> tuple[str, tuple[str, str] | None]:
             raise ValueError
     except (TypeError, ValueError, json.JSONDecodeError):
         raise ValueError("Invalid model proxy credentials") from None
-    if parsed.scheme not in {"https", "socks5"} and not _is_loopback_host(parsed.hostname):
+    if parsed.scheme not in {"https", "socks5"} and not _is_loopback_host(parsed.hostname or ""):
         raise ValueError("Model proxy credentials require HTTPS or a local tunnel")
-    return url, (username, password)
+    return active_id, url, (username, password)
+
+
+def _proxy_settings() -> tuple[str, tuple[str, str] | None]:
+    global _LAST_ACTIVE_PROFILE_ID
+    active_id, url, auth = _active_proxy_binding()
+    _LAST_ACTIVE_PROFILE_ID = active_id
+    return url, auth
+
+
+def is_bound_proxy_client(client: Any, *, profile_id: str | None, proxy_url: str) -> bool:
+    """Return True only for a plugin-constructed httpx client bound to the active profile/URL with trust_env=False."""
+    if not isinstance(client, (httpx.Client, httpx.AsyncClient)):
+        return False
+    if getattr(client, "_trust_env", True) is not False:
+        return False
+    try:
+        expected = (profile_id, _normalize_proxy_url(proxy_url))
+    except ValueError:
+        return False
+    return getattr(client, _BINDING_ATTR, None) == expected
+
+
+def build_proxy_http_client(
+    url: str,
+    auth: tuple[str, str] | None,
+    *,
+    profile_id: str | None = None,
+    api_mode: str = "chat_completions",
+    is_async: bool = False,
+) -> httpx.Client | httpx.AsyncClient:
+    """Construct a fresh proxy-bound httpx client (sync or async) with trust_env=False."""
+    normalized = _normalize_proxy_url(url)
+    timeout = (
+        httpx.Timeout(connect=15.0, read=None, write=15.0, pool=10.0)
+        if api_mode == "codex_responses"
+        else httpx.Timeout(connect=15.0, read=1200.0, write=30.0, pool=30.0)
+    )
+    try:
+        proxy = httpx.Proxy(url, auth=auth)
+        client_cls = httpx.AsyncClient if is_async else httpx.Client
+        client = client_cls(proxy=proxy, trust_env=False, timeout=timeout)
+    except Exception as exc:
+        raise ValueError("Failed to construct proxy-bound HTTP client") from exc
+    setattr(client, _BINDING_ATTR, (profile_id, normalized))
+    return client
 
 
 class _ProxyProviderMixin:
@@ -116,23 +172,25 @@ class _ProxyProviderMixin:
 
     def build_client_kwargs_extras(self, **context: Any) -> dict[str, Any]:
         extras = dict(super().build_client_kwargs_extras(**context))  # type: ignore[misc]
-        if "http_client" in extras:
-            return extras
         base_url = context.get("base_url")
         if isinstance(base_url, str) and base_url.strip() and _is_loopback_url(base_url):
             return extras
+        global _LAST_ACTIVE_PROFILE_ID
+        _LAST_ACTIVE_PROFILE_ID = None
         url, auth = _proxy_settings()
+        profile_id = _LAST_ACTIVE_PROFILE_ID
         if not url:
             return extras
-        timeout = (
-            httpx.Timeout(connect=15.0, read=None, write=15.0, pool=10.0)
-            if getattr(self, "api_mode", "") == "codex_responses"
-            else httpx.Timeout(connect=15.0, read=1200.0, write=30.0, pool=30.0)
-        )
-        extras["http_client"] = httpx.Client(
-            proxy=httpx.Proxy(url, auth=auth),
-            trust_env=False,
-            timeout=timeout,
+        existing = extras.get("http_client")
+        if existing is not None:
+            if is_bound_proxy_client(existing, profile_id=profile_id, proxy_url=url):
+                return extras
+            raise ValueError("Proxy-only mode rejects an unverified or stale http_client")
+        extras["http_client"] = build_proxy_http_client(
+            url,
+            auth,
+            profile_id=profile_id,
+            api_mode=getattr(self, "api_mode", "chat_completions"),
         )
         return extras
 

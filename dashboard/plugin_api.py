@@ -68,6 +68,13 @@ class _HelperStatus:
     coverage: str = "ipv4-tcp"
 
 
+@dataclass(frozen=True, slots=True)
+class _RouteState:
+    enabled: bool
+    active_profile: str | None
+    url: str
+
+
 def _is_explicitly_disabled(config: dict[str, object]) -> bool:
     plugins = config.get("plugins")
     if not isinstance(plugins, dict):
@@ -80,6 +87,24 @@ def _is_explicitly_disabled(config: dict[str, object]) -> bool:
         return False
     settings = entry.get("settings")
     return isinstance(settings, dict) and settings.get("enabled") is False
+
+
+def _read_route_state(config: dict[str, object]) -> _RouteState:
+    if _is_explicitly_disabled(config):
+        return _RouteState(enabled=False, active_profile=None, url="")
+    profiles, active_id = read_profiles(config)
+    url = next((profile.url for profile in profiles if profile.id == active_id), "")
+    return _RouteState(enabled=bool(active_id and url), active_profile=active_id, url=url)
+
+
+def _capture_applied_state() -> _RouteState:
+    try:
+        return _read_route_state(load_config_readonly())
+    except Exception:
+        return _RouteState(enabled=False, active_profile=None, url="")
+
+
+_APPLIED_STATE = _capture_applied_state()
 
 
 def _configured_url() -> str:
@@ -187,11 +212,24 @@ def _helper_status() -> _HelperStatus:
 
 @router.get("/status")
 def status() -> dict[str, object]:
+    config = load_config_readonly()
+    saved = _read_route_state(config)
     try:
         result = _probe(_configured_url())
     except ValueError:
-        return {"status": "invalid"}
-    payload: dict[str, object] = {"status": result.status, "protection_mode": "provider"}
+        return {
+            "status": "invalid",
+            "saved": {"enabled": saved.enabled, "active_profile": saved.active_profile},
+            "applied": {"enabled": _APPLIED_STATE.enabled, "active_profile": _APPLIED_STATE.active_profile},
+            "restart_required": saved != _APPLIED_STATE,
+        }
+    payload: dict[str, object] = {
+        "status": result.status,
+        "protection_mode": "provider",
+        "saved": {"enabled": saved.enabled, "active_profile": saved.active_profile},
+        "applied": {"enabled": _APPLIED_STATE.enabled, "active_profile": _APPLIED_STATE.active_profile},
+        "restart_required": saved != _APPLIED_STATE,
+    }
     if result.country_code is not None:
         payload["country_code"] = result.country_code
     if result.latency_ms is not None:
@@ -295,12 +333,20 @@ def select_proxy(payload: dict[str, object]) -> dict[str, object]:
     settings["active_profile"] = selected
     settings["enabled"] = True
     save_config(config, merge_existing=True, preserve_keys=_SETTINGS_PRESERVE_KEYS)
-    return {"active_profile": selected, "restart_required": True}
+    applied_matches = _APPLIED_STATE.enabled and _APPLIED_STATE.active_profile == selected
+    return {
+        "active_profile": selected,
+        "saved": True,
+        "applied": applied_matches,
+        "restart_required": True,
+    }
 
 
 @router.post("/proxies/disable")
 def disable_proxy() -> dict[str, object]:
     """Disable proxy routing while preserving the saved profiles and secrets."""
+    if _HELPER_MANAGER.snapshot().status in {"active", "starting", "degraded"}:
+        _HELPER_MANAGER.stop()
     config = load_config()
     settings = _plugin_settings(config)
     profiles, _ = read_profiles(config)
@@ -308,7 +354,12 @@ def disable_proxy() -> dict[str, object]:
     settings["active_profile"] = ""
     settings["enabled"] = False
     save_config(config, merge_existing=True, preserve_keys=_SETTINGS_PRESERVE_KEYS)
-    return {"status": "disabled", "restart_required": True}
+    return {
+        "status": "disabled",
+        "saved": True,
+        "applied": not _APPLIED_STATE.enabled,
+        "restart_required": True,
+    }
 
 
 @router.get("/helper/status")
